@@ -8,7 +8,7 @@
 
 `iyi-knex` için planlanan sürüm yol haritası:
 
-### v0.1.0 (Mevcut)
+### v0.1.0 (Tamamlandı)
 - [x] Paket kök giriş noktası (`iyi_knex.iyi`) ve `iyi_knex/` modül yapısı
 - [x] `Dialect` desteği (`MySQL`, `PostgreSQL`, `SQLite`)
 - [x] `CompiledQuery` (`sql`, `params`)
@@ -18,12 +18,12 @@
 - [x] `iyi-db` (`v0.6.0`) üzerinden `exec(conn)` ve `query(conn, &block)` çalıştırma
 - [x] Veritabanı bağlantısı gerektirmeyen SQL derleme birim testleri
 
-### v0.2.0 (Planlanan)
-- [ ] `join`, `left_join`, `right_join`, `inner_join`
-- [ ] `group_by` ve `having`
-- [ ] `distinct` ve toplu `insert` (bulk insert)
-- [ ] PostgreSQL / SQLite için `returning(cols)` desteği
-- [ ] `first`, `count`, `exists` yardımcı çalıştırma metotları
+### v0.2.0 (Mevcut)
+- [x] `join`, `left_join`, `right_join`, `inner_join`
+- [x] `group_by` ve `having` (`or_having` dahil)
+- [x] `distinct` ve toplu `insert` (`insert_many`)
+- [x] PostgreSQL / SQLite için `returning(cols)` desteği
+- [x] `first`, `count`, `exists` yardımcı çalıştırma metotları
 
 ### v0.3.0 (Planlanan)
 - [ ] İç içe `WHERE` grupları (parantezli koşullar)
@@ -37,7 +37,7 @@
 
 Planned release roadmap for `iyi-knex`:
 
-### v0.1.0 (Current)
+### v0.1.0 (Completed)
 - [x] Package root entry point (`iyi_knex.iyi`) and `iyi_knex/` module structure
 - [x] `Dialect` support (`MySQL`, `PostgreSQL`, `SQLite`)
 - [x] `CompiledQuery` (`sql`, `params`)
@@ -47,12 +47,12 @@ Planned release roadmap for `iyi-knex`:
 - [x] Execution via `iyi-db` (`v0.6.0`) with `exec(conn)` and `query(conn, &block)`
 - [x] Database-free SQL compilation unit tests
 
-### v0.2.0 (Planned)
-- [ ] `join`, `left_join`, `right_join`, `inner_join`
-- [ ] `group_by` and `having`
-- [ ] `distinct` and bulk `insert`
-- [ ] `returning(cols)` support for PostgreSQL / SQLite
-- [ ] Convenience execution helpers: `first`, `count`, `exists`
+### v0.2.0 (Current)
+- [x] `join`, `left_join`, `right_join`, `inner_join`
+- [x] `group_by` and `having` (including `or_having`)
+- [x] `distinct` and bulk `insert` (`insert_many`)
+- [x] `returning(cols)` support for PostgreSQL / SQLite
+- [x] Convenience execution helpers: `first`, `count`, `exists`
 
 ### v0.3.0 (Planned)
 - [ ] Nested `WHERE` groups (parenthesized conditions)

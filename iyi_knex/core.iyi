@@ -8,14 +8,38 @@ import db/db/value::{DBValue, ExecResult, to_db_value}
 import iyi_knex/dialect::{Dialect}
 import iyi_knex/compiled::{CompiledQuery}
 
-pub VERSION = "0.1.0"
+pub VERSION = "0.2.0"
 
 enum QueryKind
   Select
   Insert
+  InsertMany
   Update
   Delete
   Raw
+end
+
+enum JoinKind
+  Inner
+  Left
+  Right
+end
+
+struct JoinClause
+  getter kind : JoinKind
+  getter table : String
+  getter first_col : String
+  getter op : String
+  getter second_col : String
+
+  def initialize(
+    @kind : JoinKind,
+    @table : String,
+    @first_col : String,
+    @op : String,
+    @second_col : String
+  )
+  end
 end
 
 enum WhereCombinator
@@ -87,33 +111,74 @@ pub class QueryBuilder
   getter table_name : String
 
   @kind : QueryKind
+  @distinct : Bool
   @columns : Array(String)
+  @joins : Array(JoinClause)
   @wheres : Array(WhereClause)
+  @group_bys : Array(String)
+  @havings : Array(WhereClause)
   @orders : Array(OrderClause)
   @limit_count : Int64?
   @offset_count : Int64?
   @insert_data : Array(Tuple(String, DBValue))
+  @insert_many_data : Array(Array(Tuple(String, DBValue)))
   @update_data : Array(Tuple(String, DBValue))
+  @returning_cols : Array(String)
   @raw_sql : String
   @raw_params : Array(DBValue)
 
   def initialize(@dialect : Dialect, @table_name : String)
     @kind = QueryKind::Select
+    @distinct = false
     @columns = [] of String
+    @joins = [] of JoinClause
     @wheres = [] of WhereClause
+    @group_bys = [] of String
+    @havings = [] of WhereClause
     @orders = [] of OrderClause
     @limit_count = nil
     @offset_count = nil
     @insert_data = [] of Tuple(String, DBValue)
+    @insert_many_data = [] of Array(Tuple(String, DBValue))
     @update_data = [] of Tuple(String, DBValue)
+    @returning_cols = [] of String
     @raw_sql = ""
     @raw_params = [] of DBValue
+  end
+
+  # Marks the `SELECT` query as `SELECT DISTINCT`.
+  def distinct : QueryBuilder
+    @distinct = true
+    self
   end
 
   # Selects the given column list.
   def select(cols : Array(String)) : QueryBuilder
     @kind = QueryKind::Select
     cols.each { |col| @columns << col }
+    self
+  end
+
+  # Adds an `INNER JOIN` clause.
+  def join(table : String, first_col : String, op : String, second_col : String) : QueryBuilder
+    @joins << JoinClause.new(JoinKind::Inner, table, first_col, op, second_col)
+    self
+  end
+
+  # Explicit alias for `#join` (`INNER JOIN`).
+  def inner_join(table : String, first_col : String, op : String, second_col : String) : QueryBuilder
+    join(table, first_col, op, second_col)
+  end
+
+  # Adds a `LEFT JOIN` clause.
+  def left_join(table : String, first_col : String, op : String, second_col : String) : QueryBuilder
+    @joins << JoinClause.new(JoinKind::Left, table, first_col, op, second_col)
+    self
+  end
+
+  # Adds a `RIGHT JOIN` clause.
+  def right_join(table : String, first_col : String, op : String, second_col : String) : QueryBuilder
+    @joins << JoinClause.new(JoinKind::Right, table, first_col, op, second_col)
     self
   end
 
@@ -149,6 +214,30 @@ pub class QueryBuilder
     self
   end
 
+  # Adds columns to the `GROUP BY` clause.
+  def group_by(cols : Array(String)) : QueryBuilder
+    cols.each { |col| @group_bys << col }
+    self
+  end
+
+  # Adds a single column to the `GROUP BY` clause.
+  def group_by(col : String) : QueryBuilder
+    @group_bys << col
+    self
+  end
+
+  # Adds an `AND` `HAVING` condition.
+  def having(column : String, op : String, value : DBValue) : QueryBuilder
+    @havings << WhereClause.new(WhereCombinator::And, WhereKind::Basic, column, op, value)
+    self
+  end
+
+  # Adds an `OR` `HAVING` condition.
+  def or_having(column : String, op : String, value : DBValue) : QueryBuilder
+    @havings << WhereClause.new(WhereCombinator::Or, WhereKind::Basic, column, op, value)
+    self
+  end
+
   # Adds an `ORDER BY column direction` clause (`ASC` or `DESC`).
   def order_by(column : String, direction : String = "ASC") : QueryBuilder
     dir = direction.upcase == "DESC" ? "DESC" : "ASC"
@@ -175,6 +264,13 @@ pub class QueryBuilder
     self
   end
 
+  # Configures a bulk `INSERT INTO` statement with multiple rows of `(column, value)` pairs.
+  def insert_many(rows : Array(Array(Tuple(String, DBValue)))) : QueryBuilder
+    @kind = QueryKind::InsertMany
+    @insert_many_data = rows
+    self
+  end
+
   # Configures an `UPDATE` statement with ordered `(column, value)` pairs.
   def update(data : Array(Tuple(String, DBValue))) : QueryBuilder
     @kind = QueryKind::Update
@@ -185,6 +281,13 @@ pub class QueryBuilder
   # Configures a `DELETE FROM` statement.
   def delete : QueryBuilder
     @kind = QueryKind::Delete
+    self
+  end
+
+  # Appends a `RETURNING` clause for `INSERT`, `UPDATE`, and `DELETE` on
+  # PostgreSQL and SQLite. Ignored on MySQL.
+  def returning(cols : Array(String)) : QueryBuilder
+    cols.each { |col| @returning_cols << col }
     self
   end
 
@@ -204,6 +307,8 @@ pub class QueryBuilder
       compile_select
     in QueryKind::Insert
       compile_insert
+    in QueryKind::InsertMany
+      compile_insert_many
     in QueryKind::Update
       compile_update
     in QueryKind::Delete
@@ -211,6 +316,35 @@ pub class QueryBuilder
     in QueryKind::Raw
       CompiledQuery.new(@raw_sql, @raw_params.dup)
     end
+  end
+
+  # Compiles a `SELECT COUNT(column)` query preserving joins and WHERE clauses.
+  def to_count_sql(column : String = "*") : CompiledQuery
+    params = [] of DBValue
+    param_index = 1
+
+    col_expr = quote_column_or_expr(column)
+    sql = "SELECT COUNT(#{col_expr}) FROM #{@dialect.quote_identifier(@table_name)}"
+    sql = sql + compile_joins
+
+    where_sql, _ = compile_conditions(" WHERE ", @wheres, params, param_index)
+    sql = sql + where_sql
+
+    CompiledQuery.new(sql, params)
+  end
+
+  # Compiles a `SELECT 1 ... LIMIT 1` existence check preserving joins and WHERE clauses.
+  def to_exists_sql : CompiledQuery
+    params = [] of DBValue
+    param_index = 1
+
+    sql = "SELECT 1 FROM #{@dialect.quote_identifier(@table_name)}"
+    sql = sql + compile_joins
+
+    where_sql, _ = compile_conditions(" WHERE ", @wheres, params, param_index)
+    sql = sql + where_sql + " LIMIT 1"
+
+    CompiledQuery.new(sql, params)
   end
 
   # Executes a non-query statement (INSERT, UPDATE, DELETE, DDL) on *conn*.
@@ -227,6 +361,52 @@ pub class QueryBuilder
     end
   end
 
+  # Executes the query with `LIMIT 1` and yields the first row's `ResultSet`
+  # to the block. Returns `nil` when no row matches, or `DBError` on failure.
+  def first(conn : Database, & : ResultSet -> U) : U | Nil | DBError forall U
+    saved_limit = @limit_count
+    @limit_count = 1_i64
+    compiled = to_sql
+    @limit_count = saved_limit
+
+    conn.query_one?(compiled.sql, args: compiled.params) do |rs|
+      yield rs
+    end
+  end
+
+  # Executes a `COUNT(column)` query on *conn* and returns the row count as `Int64`.
+  def count(conn : Database, column : String = "*") : Int64 | DBError
+    compiled = to_count_sql(column)
+    raw_val = conn.scalar(compiled.sql, args: compiled.params)!
+    case raw_val
+    when Int64
+      raw_val
+    when Int32
+      raw_val.to_i64
+    when Int16
+      raw_val.to_i64
+    when Int8
+      raw_val.to_i64
+    when UInt64
+      raw_val.to_i64
+    when UInt32
+      raw_val.to_i64
+    when String
+      parsed = raw_val.to_i64?
+      return parsed if parsed
+      DBError.new("unable to parse count value #{raw_val.inspect} as Int64")
+    else
+      DBError.new("unexpected count result type")
+    end
+  end
+
+  # Checks whether at least one matching row exists in *conn*.
+  def exists(conn : Database) : Bool | DBError
+    compiled = to_exists_sql
+    found = conn.query_one?(compiled.sql, args: compiled.params) { |_rs| true }!
+    found == true
+  end
+
   private def compile_select : CompiledQuery
     params = [] of DBValue
     param_index = 1
@@ -234,17 +414,27 @@ pub class QueryBuilder
     cols = if @columns.empty?
       "*"
     else
-      @columns.map { |col| @dialect.quote_identifier(col) }.join(", ")
+      @columns.map { |col| quote_column_or_expr(col) }.join(", ")
     end
 
-    sql = "SELECT #{cols} FROM #{@dialect.quote_identifier(@table_name)}"
+    distinct_prefix = @distinct ? "DISTINCT " : ""
+    sql = "SELECT #{distinct_prefix}#{cols} FROM #{@dialect.quote_identifier(@table_name)}"
+    sql = sql + compile_joins
 
-    where_sql, param_index = compile_wheres(params, param_index)
+    where_sql, param_index = compile_conditions(" WHERE ", @wheres, params, param_index)
     sql = sql + where_sql
+
+    unless @group_bys.empty?
+      group_parts = @group_bys.map { |col| quote_column_or_expr(col) }
+      sql = sql + " GROUP BY " + group_parts.join(", ")
+    end
+
+    having_sql, param_index = compile_conditions(" HAVING ", @havings, params, param_index)
+    sql = sql + having_sql
 
     unless @orders.empty?
       order_parts = @orders.map do |order|
-        "#{@dialect.quote_identifier(order.column)} #{order.direction}"
+        "#{quote_column_or_expr(order.column)} #{order.direction}"
       end
       sql = sql + " ORDER BY " + order_parts.join(", ")
     end
@@ -275,6 +465,35 @@ pub class QueryBuilder
     end
 
     sql = "INSERT INTO #{@dialect.quote_identifier(@table_name)} (#{cols.join(", ")}) VALUES (#{placeholders.join(", ")})"
+    sql = sql + compile_returning
+    CompiledQuery.new(sql, params)
+  end
+
+  private def compile_insert_many : CompiledQuery
+    params = [] of DBValue
+    param_index = 1
+
+    if @insert_many_data.empty?
+      sql = "INSERT INTO #{@dialect.quote_identifier(@table_name)} DEFAULT VALUES" + compile_returning
+      return CompiledQuery.new(sql, params)
+    end
+
+    first_row = @insert_many_data[0]
+    cols = first_row.map { |pair| @dialect.quote_identifier(pair[0]) }
+
+    value_groups = [] of String
+    @insert_many_data.each do |row|
+      placeholders = [] of String
+      row.each do |pair|
+        placeholders << @dialect.placeholder(param_index)
+        params << pair[1]
+        param_index = param_index + 1
+      end
+      value_groups << "(#{placeholders.join(", ")})"
+    end
+
+    sql = "INSERT INTO #{@dialect.quote_identifier(@table_name)} (#{cols.join(", ")}) VALUES #{value_groups.join(", ")}"
+    sql = sql + compile_returning
     CompiledQuery.new(sql, params)
   end
 
@@ -291,8 +510,8 @@ pub class QueryBuilder
 
     sql = "UPDATE #{@dialect.quote_identifier(@table_name)} SET #{assignments.join(", ")}"
 
-    where_sql, param_index = compile_wheres(params, param_index)
-    sql = sql + where_sql
+    where_sql, param_index = compile_conditions(" WHERE ", @wheres, params, param_index)
+    sql = sql + where_sql + compile_returning
 
     CompiledQuery.new(sql, params)
   end
@@ -303,19 +522,60 @@ pub class QueryBuilder
 
     sql = "DELETE FROM #{@dialect.quote_identifier(@table_name)}"
 
-    where_sql, param_index = compile_wheres(params, param_index)
-    sql = sql + where_sql
+    where_sql, param_index = compile_conditions(" WHERE ", @wheres, params, param_index)
+    sql = sql + where_sql + compile_returning
 
     CompiledQuery.new(sql, params)
   end
 
-  private def compile_wheres(params : Array(DBValue), start_index : Int32) : Tuple(String, Int32)
-    return {"", start_index} if @wheres.empty?
+  private def compile_joins : String
+    return "" if @joins.empty?
+
+    parts = @joins.map do |join|
+      keyword = case join.kind
+      in JoinKind::Inner
+        "INNER JOIN"
+      in JoinKind::Left
+        "LEFT JOIN"
+      in JoinKind::Right
+        "RIGHT JOIN"
+      end
+
+      " #{keyword} #{@dialect.quote_identifier(join.table)} ON #{@dialect.quote_identifier(join.first_col)} #{join.op} #{@dialect.quote_identifier(join.second_col)}"
+    end
+
+    parts.join("")
+  end
+
+  private def compile_returning : String
+    return "" if @returning_cols.empty?
+
+    case @dialect
+    in Dialect::PostgreSQL, Dialect::SQLite
+      cols = @returning_cols.map { |col| @dialect.quote_identifier(col) }.join(", ")
+      " RETURNING #{cols}"
+    in Dialect::MySQL
+      ""
+    end
+  end
+
+  private def quote_column_or_expr(name : String) : String
+    return name if name.includes?("(") || name.includes?(")")
+    @dialect.quote_identifier(name)
+  end
+
+  private def compile_conditions(
+    keyword : String,
+    clauses : Array(WhereClause),
+    params : Array(DBValue),
+    start_index : Int32
+  ) : Tuple(String, Int32)
+    return {"", start_index} if clauses.empty?
 
     param_index = start_index
     parts = [] of String
 
-    @wheres.each_with_index do |clause, i|
+    clauses.each_with_index do |clause, i|
       prefix = if i == 0
         ""
       else
@@ -327,7 +587,7 @@ pub class QueryBuilder
         end
       end
 
-      quoted_col = @dialect.quote_identifier(clause.column)
+      quoted_col = quote_column_or_expr(clause.column)
 
       fragment = case clause.kind
       in WhereKind::Basic
@@ -356,6 +616,6 @@ pub class QueryBuilder
       parts << (prefix + fragment)
     end
 
-    {" WHERE " + parts.join(""), param_index}
+    {keyword + parts.join(""), param_index}
   end
 end

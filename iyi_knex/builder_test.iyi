@@ -259,3 +259,159 @@ describe "Root iyi_knex entry point" do
     assert_params(q.params, [1] of DBValue)
   end
 end
+
+describe "v0.2.0 features — MySQL" do
+  knex = Knex.new(Dialect::MySQL)
+
+  it "compiles distinct, joins, group_by, and having" do
+    q = knex
+      .table("users")
+      .distinct
+      .select(["users.country", "COUNT(orders.id)"])
+      .join("orders", "users.id", "=", "orders.user_id")
+      .left_join("profiles", "users.id", "=", "profiles.user_id")
+      .right_join("teams", "users.team_id", "=", "teams.id")
+      .where("orders.status", "=", "paid")
+      .group_by("users.country")
+      .having("COUNT(orders.id)", ">", 5)
+      .or_having("SUM(orders.total)", ">=", 1000)
+      .order_by("users.country", "ASC")
+      .to_sql
+
+    assert_eq(
+      q.sql,
+      "SELECT DISTINCT `users`.`country`, COUNT(orders.id) FROM `users` INNER JOIN `orders` ON `users`.`id` = `orders`.`user_id` LEFT JOIN `profiles` ON `users`.`id` = `profiles`.`user_id` RIGHT JOIN `teams` ON `users`.`team_id` = `teams`.`id` WHERE `orders`.`status` = ? GROUP BY `users`.`country` HAVING COUNT(orders.id) > ? OR SUM(orders.total) >= ? ORDER BY `users`.`country` ASC"
+    )
+    assert_params(q.params, ["paid", 5, 1000] of DBValue)
+  end
+
+  it "compiles insert_many and ignores returning on MySQL" do
+    rows = [
+      [{"name", "Ada".as(DBValue)}, {"age", 30.as(DBValue)}],
+      [{"name", "Grace".as(DBValue)}, {"age", 35.as(DBValue)}],
+    ]
+    q = knex.table("users").insert_many(rows).returning(["id"]).to_sql
+    assert_eq(q.sql, "INSERT INTO `users` (`name`, `age`) VALUES (?, ?), (?, ?)")
+    assert_params(q.params, ["Ada", 30, "Grace", 35] of DBValue)
+  end
+
+  it "compiles count and exists queries" do
+    q_cnt = knex
+      .table("users")
+      .inner_join("orders", "users.id", "=", "orders.user_id")
+      .where("users.active", "=", true)
+      .to_count_sql("users.id")
+    assert_eq(
+      q_cnt.sql,
+      "SELECT COUNT(`users`.`id`) FROM `users` INNER JOIN `orders` ON `users`.`id` = `orders`.`user_id` WHERE `users`.`active` = ?"
+    )
+    assert_params(q_cnt.params, [true] of DBValue)
+
+    q_ex = knex.table("users").where("email", "=", "a@b.com").to_exists_sql
+    assert_eq(q_ex.sql, "SELECT 1 FROM `users` WHERE `email` = ? LIMIT 1")
+    assert_params(q_ex.params, ["a@b.com"] of DBValue)
+  end
+end
+
+describe "v0.2.0 features — PostgreSQL" do
+  knex = Knex.new(Dialect::PostgreSQL)
+
+  it "compiles distinct, joins, group_by, and having with sequential $1..$N placeholders" do
+    q = knex
+      .table("orders")
+      .distinct
+      .select(["orders.customer_id", "COUNT(orders.id)"])
+      .inner_join("customers", "orders.customer_id", "=", "customers.id")
+      .left_join("coupons", "orders.coupon_id", "=", "coupons.id")
+      .where("orders.status", "=", "completed")
+      .where("customers.country", "=", "TR")
+      .group_by(["orders.customer_id", "customers.country"])
+      .having("COUNT(orders.id)", ">=", 3)
+      .or_having("SUM(orders.amount)", ">", 500)
+      .to_sql
+
+    assert_eq(
+      q.sql,
+      %(SELECT DISTINCT "orders"."customer_id", COUNT(orders.id) FROM "orders" INNER JOIN "customers" ON "orders"."customer_id" = "customers"."id" LEFT JOIN "coupons" ON "orders"."coupon_id" = "coupons"."id" WHERE "orders"."status" = $1 AND "customers"."country" = $2 GROUP BY "orders"."customer_id", "customers"."country" HAVING COUNT(orders.id) >= $3 OR SUM(orders.amount) > $4)
+    )
+    assert_params(q.params, ["completed", "TR", 3, 500] of DBValue)
+  end
+
+  it "compiles insert_many and returning on INSERT, UPDATE, DELETE" do
+    rows = [
+      [{"name", "Ada".as(DBValue)}, {"age", 30.as(DBValue)}],
+      [{"name", "Alan".as(DBValue)}, {"age", 41.as(DBValue)}],
+    ]
+    q_bulk = knex.table("users").insert_many(rows).returning(["id", "name"]).to_sql
+    assert_eq(
+      q_bulk.sql,
+      %(INSERT INTO "users" ("name", "age") VALUES ($1, $2), ($3, $4) RETURNING "id", "name")
+    )
+    assert_params(q_bulk.params, ["Ada", 30, "Alan", 41] of DBValue)
+
+    q_upd = knex
+      .table("users")
+      .update([{"active", false.as(DBValue)}])
+      .where("id", "=", 9)
+      .returning(["*"])
+      .to_sql
+    assert_eq(q_upd.sql, %(UPDATE "users" SET "active" = $1 WHERE "id" = $2 RETURNING *))
+    assert_params(q_upd.params, [false, 9] of DBValue)
+
+    q_del = knex.table("users").delete.where("id", "=", 9).returning(["id"]).to_sql
+    assert_eq(q_del.sql, %(DELETE FROM "users" WHERE "id" = $1 RETURNING "id"))
+    assert_params(q_del.params, [9] of DBValue)
+  end
+
+  it "compiles count and exists queries with $1 numbering" do
+    q_cnt = knex.table("users").where("role", "=", "admin").to_count_sql
+    assert_eq(q_cnt.sql, %(SELECT COUNT(*) FROM "users" WHERE "role" = $1))
+    assert_params(q_cnt.params, ["admin"] of DBValue)
+
+    q_ex = knex.table("users").where("email", "=", "x@y.com").to_exists_sql
+    assert_eq(q_ex.sql, %(SELECT 1 FROM "users" WHERE "email" = $1 LIMIT 1))
+    assert_params(q_ex.params, ["x@y.com"] of DBValue)
+  end
+end
+
+describe "v0.2.0 features — SQLite" do
+  knex = Knex.new(Dialect::SQLite)
+
+  it "compiles joins, group_by, having, insert_many, and returning" do
+    q_sel = knex
+      .table("tasks")
+      .distinct
+      .select(["tasks.project_id"])
+      .left_join("projects", "tasks.project_id", "=", "projects.id")
+      .where("tasks.done", "=", false)
+      .group_by("tasks.project_id")
+      .having("COUNT(tasks.id)", ">", 1)
+      .to_sql
+    assert_eq(
+      q_sel.sql,
+      %(SELECT DISTINCT "tasks"."project_id" FROM "tasks" LEFT JOIN "projects" ON "tasks"."project_id" = "projects"."id" WHERE "tasks"."done" = ? GROUP BY "tasks"."project_id" HAVING COUNT(tasks.id) > ?)
+    )
+    assert_params(q_sel.params, [false, 1] of DBValue)
+
+    rows = [
+      [{"title", "T1".as(DBValue)}, {"done", false.as(DBValue)}],
+      [{"title", "T2".as(DBValue)}, {"done", true.as(DBValue)}],
+    ]
+    q_bulk = knex.table("tasks").insert_many(rows).returning(["id"]).to_sql
+    assert_eq(
+      q_bulk.sql,
+      %(INSERT INTO "tasks" ("title", "done") VALUES (?, ?), (?, ?) RETURNING "id")
+    )
+    assert_params(q_bulk.params, ["T1", false, "T2", true] of DBValue)
+  end
+
+  it "compiles count and exists queries" do
+    q_cnt = knex.table("tasks").where("done", "=", true).to_count_sql
+    assert_eq(q_cnt.sql, %(SELECT COUNT(*) FROM "tasks" WHERE "done" = ?))
+    assert_params(q_cnt.params, [true] of DBValue)
+
+    q_ex = knex.table("tasks").where("id", "=", 42).to_exists_sql
+    assert_eq(q_ex.sql, %(SELECT 1 FROM "tasks" WHERE "id" = ? LIMIT 1))
+    assert_params(q_ex.params, [42] of DBValue)
+  end
+end

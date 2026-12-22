@@ -8,6 +8,16 @@
 
 Bu dosya `iyi-knex` projesindeki tüm önemli değişiklikleri [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) ve [Semantic Versioning](https://semver.org/) standartlarına uygun olarak belgelemektedir.
 
+### [0.2.0] - 2026-12-22
+
+#### Eklenenler
+- `join`, `inner_join`, `left_join`, `right_join` desteği.
+- `distinct`, `group_by` (tekli ve çoklu sütun), `having` ve `or_having` desteği (PostgreSQL `$1..$N` sıralı numaralandırma ile).
+- `insert_many` ile toplu `INSERT` desteği.
+- PostgreSQL ve SQLite için `INSERT`, `UPDATE`, `DELETE` sorgularında `returning(cols)` desteği (MySQL'de güvenli şekilde atlanır).
+- `first(conn, &block)`, `count(conn, col = "*")`, `exists(conn)` çalıştırma yardımcıları ile `to_count_sql` ve `to_exists_sql` derleme metotları.
+- MySQL, PostgreSQL ve SQLite için `v0.2.0` birim testleri.
+
 ### [0.1.0] - 2026-12-22
 
 #### Eklenenler
@@ -24,6 +34,16 @@ Bu dosya `iyi-knex` projesindeki tüm önemli değişiklikleri [Keep a Changelog
 
 All notable changes to `iyi-knex` are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+### [0.2.0] - 2026-12-22
+
+#### Added
+- `join`, `inner_join`, `left_join`, and `right_join` support.
+- `distinct`, `group_by` (single and multi-column), `having`, and `or_having` support with continuous PostgreSQL `$1..$N` placeholder numbering.
+- Bulk `INSERT` support via `insert_many`.
+- `returning(cols)` support on `INSERT`, `UPDATE`, and `DELETE` for PostgreSQL and SQLite (safely omitted on MySQL).
+- Execution helpers `first(conn, &block)`, `count(conn, col = "*")`, and `exists(conn)`, plus SQL compilation helpers `to_count_sql` and `to_exists_sql`.
+- `v0.2.0` unit tests covering MySQL, PostgreSQL, and SQLite.
+
 ### [0.1.0] - 2026-12-22
 
 #### Added
@@ -34,4 +54,5 @@ All notable changes to `iyi-knex` are documented in this file following [Keep a 
 - `iyi_knex/builder_test.iyi`: Database-free SQL compilation unit tests covering MySQL, PostgreSQL, SQLite, and the root entry point.
 - Bilingual (TR/EN) `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `ROADMAP.md`, and MIT `LICENSE`.
 
+[0.2.0]: https://github.com/fatihgocmen/iyi-knex/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/fatihgocmen/iyi-knex/releases/tag/v0.1.0

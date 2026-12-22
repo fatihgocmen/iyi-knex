@@ -10,7 +10,7 @@ pub import iyi_knex/core
 
 import iyi_knex/core::{Knex}
 
-pub VERSION = "0.1.0"
+pub VERSION = "0.2.0"
 
 pub def create(dialect : Dialect::Dialect) : Knex
   Knex.new(dialect)
