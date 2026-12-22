@@ -1,0 +1,361 @@
+# Core Knex entry point, chainable QueryBuilder, and iyi-db execution helpers.
+module knex/core
+
+import db
+import db/db/core::{Database, ResultSet}
+import db/db/errors::{DBError}
+import db/db/value::{DBValue, ExecResult, to_db_value}
+import knex/dialect::{Dialect}
+import knex/compiled::{CompiledQuery}
+
+pub VERSION = "0.1.0"
+
+enum QueryKind
+  Select
+  Insert
+  Update
+  Delete
+  Raw
+end
+
+enum WhereCombinator
+  And
+  Or
+end
+
+enum WhereKind
+  Basic
+  In
+  Null
+  NotNull
+end
+
+struct WhereClause
+  getter combinator : WhereCombinator
+  getter kind : WhereKind
+  getter column : String
+  getter op : String
+  getter value : DBValue
+  getter values : Array(DBValue)
+
+  def initialize(
+    @combinator : WhereCombinator,
+    @kind : WhereKind,
+    @column : String,
+    @op : String = "",
+    @value : DBValue = nil,
+    @values : Array(DBValue) = [] of DBValue
+  )
+  end
+end
+
+struct OrderClause
+  getter column : String
+  getter direction : String
+
+  def initialize(@column : String, @direction : String)
+  end
+end
+
+# Entry point for creating dialect-aware QueryBuilder instances.
+pub class Knex
+  getter dialect : Dialect
+
+  def initialize(@dialect : Dialect)
+  end
+
+  # Starts a query targeting *table_name*.
+  def table(table_name : String) : QueryBuilder
+    QueryBuilder.new(@dialect, table_name)
+  end
+
+  # Alias for `#table`.
+  def from(table_name : String) : QueryBuilder
+    table(table_name)
+  end
+
+  # Creates a raw SQL query builder.
+  def raw(sql : String, params : Array(DBValue) = [] of DBValue) : QueryBuilder
+    QueryBuilder.new(@dialect, "").raw(sql, params)
+  end
+end
+
+# Chainable, type-safe SQL query builder that compiles to `CompiledQuery`
+# and executes against an `iyi-db` `Database`.
+pub class QueryBuilder
+  getter dialect : Dialect
+  getter table_name : String
+
+  @kind : QueryKind
+  @columns : Array(String)
+  @wheres : Array(WhereClause)
+  @orders : Array(OrderClause)
+  @limit_count : Int64?
+  @offset_count : Int64?
+  @insert_data : Array(Tuple(String, DBValue))
+  @update_data : Array(Tuple(String, DBValue))
+  @raw_sql : String
+  @raw_params : Array(DBValue)
+
+  def initialize(@dialect : Dialect, @table_name : String)
+    @kind = QueryKind::Select
+    @columns = [] of String
+    @wheres = [] of WhereClause
+    @orders = [] of OrderClause
+    @limit_count = nil
+    @offset_count = nil
+    @insert_data = [] of Tuple(String, DBValue)
+    @update_data = [] of Tuple(String, DBValue)
+    @raw_sql = ""
+    @raw_params = [] of DBValue
+  end
+
+  # Selects the given column list.
+  def select(cols : Array(String)) : QueryBuilder
+    @kind = QueryKind::Select
+    cols.each { |col| @columns << col }
+    self
+  end
+
+  # Adds an `AND` WHERE condition: `column op placeholder`.
+  def where(column : String, op : String, value : DBValue) : QueryBuilder
+    @wheres << WhereClause.new(WhereCombinator::And, WhereKind::Basic, column, op, value)
+    self
+  end
+
+  # Adds an `OR` WHERE condition: `column op placeholder`.
+  def or_where(column : String, op : String, value : DBValue) : QueryBuilder
+    @wheres << WhereClause.new(WhereCombinator::Or, WhereKind::Basic, column, op, value)
+    self
+  end
+
+  # Adds an `AND` `WHERE column IN (...)` condition.
+  def where_in(column : String, values : Array(T)) : QueryBuilder forall T
+    converted = [] of DBValue
+    values.each { |v| converted << to_db_value(v) }
+    @wheres << WhereClause.new(WhereCombinator::And, WhereKind::In, column, "", nil, converted)
+    self
+  end
+
+  # Adds an `AND` `WHERE column IS NULL` condition.
+  def where_null(column : String) : QueryBuilder
+    @wheres << WhereClause.new(WhereCombinator::And, WhereKind::Null, column)
+    self
+  end
+
+  # Adds an `AND` `WHERE column IS NOT NULL` condition.
+  def where_not_null(column : String) : QueryBuilder
+    @wheres << WhereClause.new(WhereCombinator::And, WhereKind::NotNull, column)
+    self
+  end
+
+  # Adds an `ORDER BY column direction` clause (`ASC` or `DESC`).
+  def order_by(column : String, direction : String = "ASC") : QueryBuilder
+    dir = direction.upcase == "DESC" ? "DESC" : "ASC"
+    @orders << OrderClause.new(column, dir)
+    self
+  end
+
+  # Sets the `LIMIT` clause.
+  def limit(count : Int32 | Int64) : QueryBuilder
+    @limit_count = count.to_i64
+    self
+  end
+
+  # Sets the `OFFSET` clause.
+  def offset(count : Int32 | Int64) : QueryBuilder
+    @offset_count = count.to_i64
+    self
+  end
+
+  # Configures an `INSERT INTO` statement with ordered `(column, value)` pairs.
+  def insert(data : Array(Tuple(String, DBValue))) : QueryBuilder
+    @kind = QueryKind::Insert
+    @insert_data = data
+    self
+  end
+
+  # Configures an `UPDATE` statement with ordered `(column, value)` pairs.
+  def update(data : Array(Tuple(String, DBValue))) : QueryBuilder
+    @kind = QueryKind::Update
+    @update_data = data
+    self
+  end
+
+  # Configures a `DELETE FROM` statement.
+  def delete : QueryBuilder
+    @kind = QueryKind::Delete
+    self
+  end
+
+  # Configures a raw SQL statement with bound parameters.
+  def raw(sql : String, params : Array(DBValue) = [] of DBValue) : QueryBuilder
+    @kind = QueryKind::Raw
+    @raw_sql = sql
+    @raw_params = params
+    self
+  end
+
+  # Compiles the builder into a `CompiledQuery` containing the SQL string
+  # and ordered parameter array.
+  def to_sql : CompiledQuery
+    case @kind
+    in QueryKind::Select
+      compile_select
+    in QueryKind::Insert
+      compile_insert
+    in QueryKind::Update
+      compile_update
+    in QueryKind::Delete
+      compile_delete
+    in QueryKind::Raw
+      CompiledQuery.new(@raw_sql, @raw_params.dup)
+    end
+  end
+
+  # Executes a non-query statement (INSERT, UPDATE, DELETE, DDL) on *conn*.
+  def exec(conn : Database) : ExecResult | DBError
+    compiled = to_sql
+    conn.exec(compiled.sql, args: compiled.params)
+  end
+
+  # Executes a query on *conn* and yields the `ResultSet` to the block.
+  def query(conn : Database, & : ResultSet -> Nil | DBError) : Nil | DBError
+    compiled = to_sql
+    conn.query(compiled.sql, args: compiled.params) do |rs|
+      yield rs
+    end
+  end
+
+  private def compile_select : CompiledQuery
+    params = [] of DBValue
+    param_index = 1
+
+    cols = if @columns.empty?
+      "*"
+    else
+      @columns.map { |col| @dialect.quote_identifier(col) }.join(", ")
+    end
+
+    sql = "SELECT #{cols} FROM #{@dialect.quote_identifier(@table_name)}"
+
+    where_sql, param_index = compile_wheres(params, param_index)
+    sql = sql + where_sql
+
+    unless @orders.empty?
+      order_parts = @orders.map do |order|
+        "#{@dialect.quote_identifier(order.column)} #{order.direction}"
+      end
+      sql = sql + " ORDER BY " + order_parts.join(", ")
+    end
+
+    if lim = @limit_count
+      sql = sql + " LIMIT #{lim}"
+    end
+
+    if off = @offset_count
+      sql = sql + " OFFSET #{off}"
+    end
+
+    CompiledQuery.new(sql, params)
+  end
+
+  private def compile_insert : CompiledQuery
+    params = [] of DBValue
+    param_index = 1
+
+    cols = [] of String
+    placeholders = [] of String
+
+    @insert_data.each do |pair|
+      cols << @dialect.quote_identifier(pair[0])
+      placeholders << @dialect.placeholder(param_index)
+      params << pair[1]
+      param_index = param_index + 1
+    end
+
+    sql = "INSERT INTO #{@dialect.quote_identifier(@table_name)} (#{cols.join(", ")}) VALUES (#{placeholders.join(", ")})"
+    CompiledQuery.new(sql, params)
+  end
+
+  private def compile_update : CompiledQuery
+    params = [] of DBValue
+    param_index = 1
+
+    assignments = [] of String
+    @update_data.each do |pair|
+      assignments << "#{@dialect.quote_identifier(pair[0])} = #{@dialect.placeholder(param_index)}"
+      params << pair[1]
+      param_index = param_index + 1
+    end
+
+    sql = "UPDATE #{@dialect.quote_identifier(@table_name)} SET #{assignments.join(", ")}"
+
+    where_sql, param_index = compile_wheres(params, param_index)
+    sql = sql + where_sql
+
+    CompiledQuery.new(sql, params)
+  end
+
+  private def compile_delete : CompiledQuery
+    params = [] of DBValue
+    param_index = 1
+
+    sql = "DELETE FROM #{@dialect.quote_identifier(@table_name)}"
+
+    where_sql, param_index = compile_wheres(params, param_index)
+    sql = sql + where_sql
+
+    CompiledQuery.new(sql, params)
+  end
+
+  private def compile_wheres(params : Array(DBValue), start_index : Int32) : Tuple(String, Int32)
+    return {"", start_index} if @wheres.empty?
+
+    param_index = start_index
+    parts = [] of String
+
+    @wheres.each_with_index do |clause, i|
+      prefix = if i == 0
+        ""
+      else
+        case clause.combinator
+        in WhereCombinator::And
+          " AND "
+        in WhereCombinator::Or
+          " OR "
+        end
+      end
+
+      quoted_col = @dialect.quote_identifier(clause.column)
+
+      fragment = case clause.kind
+      in WhereKind::Basic
+        ph = @dialect.placeholder(param_index)
+        params << clause.value
+        param_index = param_index + 1
+        "#{quoted_col} #{clause.op} #{ph}"
+      in WhereKind::In
+        if clause.values.empty?
+          "1 = 0"
+        else
+          phs = [] of String
+          clause.values.each do |v|
+            phs << @dialect.placeholder(param_index)
+            params << v
+            param_index = param_index + 1
+          end
+          "#{quoted_col} IN (#{phs.join(", ")})"
+        end
+      in WhereKind::Null
+        "#{quoted_col} IS NULL"
+      in WhereKind::NotNull
+        "#{quoted_col} IS NOT NULL"
+      end
+
+      parts << (prefix + fragment)
+    end
+
+    {" WHERE " + parts.join(""), param_index}
+  end
+end

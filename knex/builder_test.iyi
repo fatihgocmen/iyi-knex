@@ -1,0 +1,252 @@
+# Unit tests for iyi-knex SQL compilation across MySQL, PostgreSQL, and SQLite.
+module knex/builder_test
+
+import db/db/value::{DBValue}
+import knex/dialect::{Dialect}
+import knex/compiled::{CompiledQuery}
+import knex/core::{Knex}
+
+def describe(name : String, & : -> Nil) : Nil
+  yield
+end
+
+def it(name : String, & : -> Nil) : Nil
+  yield
+end
+
+def assert_eq(actual : String, expected : String) : Nil
+  assert actual == expected, "expected #{expected.inspect}, got #{actual.inspect}"
+end
+
+def assert_params(actual : Array(DBValue), expected : Array(DBValue)) : Nil
+  assert actual.size == expected.size, "expected #{expected.size} params, got #{actual.size}"
+  actual.each_with_index do |val, i|
+    assert val == expected[i], "param[#{i}]: expected #{expected[i].inspect}, got #{val.inspect}"
+  end
+end
+
+describe "MySQL dialect" do
+  knex = Knex.new(Dialect::MySQL)
+
+  it "compiles basic SELECT and column SELECT" do
+    q1 = knex.table("users").to_sql
+    assert_eq(q1.sql, "SELECT * FROM `users`")
+    assert_params(q1.params, [] of DBValue)
+
+    q2 = knex.from("users").select(["id", "email", "users.name"]).to_sql
+    assert_eq(q2.sql, "SELECT `id`, `email`, `users`.`name` FROM `users`")
+    assert_params(q2.params, [] of DBValue)
+  end
+
+  it "compiles WHERE (AND / OR), WHERE IN, WHERE NULL, WHERE NOT NULL" do
+    q = knex
+      .table("users")
+      .select(["id", "name"])
+      .where("status", "=", "active")
+      .where("age", ">=", 18)
+      .or_where("role", "=", "admin")
+      .where_in("country", ["TR", "DE", "US"])
+      .where_null("deleted_at")
+      .where_not_null("verified_at")
+      .to_sql
+
+    assert_eq(
+      q.sql,
+      "SELECT `id`, `name` FROM `users` WHERE `status` = ? AND `age` >= ? OR `role` = ? AND `country` IN (?, ?, ?) AND `deleted_at` IS NULL AND `verified_at` IS NOT NULL"
+    )
+    assert_params(q.params, ["active", 18, "admin", "TR", "DE", "US"] of DBValue)
+  end
+
+  it "compiles ORDER BY, LIMIT, OFFSET" do
+    q = knex
+      .table("posts")
+      .where("published", "=", true)
+      .order_by("created_at", "DESC")
+      .order_by("id")
+      .limit(20)
+      .offset(40)
+      .to_sql
+
+    assert_eq(
+      q.sql,
+      "SELECT * FROM `posts` WHERE `published` = ? ORDER BY `created_at` DESC, `id` ASC LIMIT 20 OFFSET 40"
+    )
+    assert_params(q.params, [true] of DBValue)
+  end
+
+  it "compiles INSERT, UPDATE, DELETE with proper parameter order" do
+    insert_data = [{"name", "Ada".as(DBValue)}, {"age", 30.as(DBValue)}]
+    q_ins = knex.table("users").insert(insert_data).to_sql
+    assert_eq(q_ins.sql, "INSERT INTO `users` (`name`, `age`) VALUES (?, ?)")
+    assert_params(q_ins.params, ["Ada", 30] of DBValue)
+
+    update_data = [{"name", "Grace".as(DBValue)}, {"active", true.as(DBValue)}]
+    q_upd = knex
+      .table("users")
+      .update(update_data)
+      .where("id", "=", 7)
+      .where("tenant_id", "=", 3)
+      .to_sql
+    assert_eq(q_upd.sql, "UPDATE `users` SET `name` = ?, `active` = ? WHERE `id` = ? AND `tenant_id` = ?")
+    assert_params(q_upd.params, ["Grace", true, 7, 3] of DBValue)
+
+    q_del = knex.table("users").delete.where("id", "=", 7).to_sql
+    assert_eq(q_del.sql, "DELETE FROM `users` WHERE `id` = ?")
+    assert_params(q_del.params, [7] of DBValue)
+  end
+
+  it "compiles raw queries" do
+    q = knex.raw("SELECT * FROM `users` WHERE `score` > ?", [100] of DBValue).to_sql
+    assert_eq(q.sql, "SELECT * FROM `users` WHERE `score` > ?")
+    assert_params(q.params, [100] of DBValue)
+  end
+end
+
+describe "PostgreSQL dialect" do
+  knex = Knex.new(Dialect::PostgreSQL)
+
+  it "compiles basic SELECT and column SELECT" do
+    q1 = knex.table("users").to_sql
+    assert_eq(q1.sql, %(SELECT * FROM "users"))
+    assert_params(q1.params, [] of DBValue)
+
+    q2 = knex.from("users").select(["id", "email", "users.name"]).to_sql
+    assert_eq(q2.sql, %(SELECT "id", "email", "users"."name" FROM "users"))
+    assert_params(q2.params, [] of DBValue)
+  end
+
+  it "compiles WHERE clauses with $1, $2, ... numbering" do
+    q = knex
+      .table("users")
+      .select(["id", "name"])
+      .where("status", "=", "active")
+      .where("age", ">=", 18)
+      .or_where("role", "=", "admin")
+      .where_in("country", ["TR", "DE", "US"])
+      .where_null("deleted_at")
+      .where_not_null("verified_at")
+      .to_sql
+
+    assert_eq(
+      q.sql,
+      %(SELECT "id", "name" FROM "users" WHERE "status" = $1 AND "age" >= $2 OR "role" = $3 AND "country" IN ($4, $5, $6) AND "deleted_at" IS NULL AND "verified_at" IS NOT NULL)
+    )
+    assert_params(q.params, ["active", 18, "admin", "TR", "DE", "US"] of DBValue)
+  end
+
+  it "compiles ORDER BY, LIMIT, OFFSET" do
+    q = knex
+      .table("posts")
+      .where("published", "=", true)
+      .order_by("created_at", "DESC")
+      .order_by("id")
+      .limit(10)
+      .offset(20)
+      .to_sql
+
+    assert_eq(
+      q.sql,
+      %(SELECT * FROM "posts" WHERE "published" = $1 ORDER BY "created_at" DESC, "id" ASC LIMIT 10 OFFSET 20)
+    )
+    assert_params(q.params, [true] of DBValue)
+  end
+
+  it "compiles INSERT, UPDATE, DELETE with sequential $1, $2, ... placeholders" do
+    insert_data = [{"name", "Ada".as(DBValue)}, {"age", 30.as(DBValue)}]
+    q_ins = knex.table("users").insert(insert_data).to_sql
+    assert_eq(q_ins.sql, %(INSERT INTO "users" ("name", "age") VALUES ($1, $2)))
+    assert_params(q_ins.params, ["Ada", 30] of DBValue)
+
+    update_data = [{"name", "Grace".as(DBValue)}, {"active", true.as(DBValue)}]
+    q_upd = knex
+      .table("users")
+      .update(update_data)
+      .where("id", "=", 7)
+      .where_in("org_id", [10, 20])
+      .to_sql
+    assert_eq(
+      q_upd.sql,
+      %(UPDATE "users" SET "name" = $1, "active" = $2 WHERE "id" = $3 AND "org_id" IN ($4, $5))
+    )
+    assert_params(q_upd.params, ["Grace", true, 7, 10, 20] of DBValue)
+
+    q_del = knex
+      .table("users")
+      .delete
+      .where("id", "=", 7)
+      .or_where("email", "=", "old@example.com")
+      .to_sql
+    assert_eq(q_del.sql, %(DELETE FROM "users" WHERE "id" = $1 OR "email" = $2))
+    assert_params(q_del.params, [7, "old@example.com"] of DBValue)
+  end
+
+  it "handles empty where_in safely" do
+    q = knex.table("users").where_in("id", [] of Int32).to_sql
+    assert_eq(q.sql, %(SELECT * FROM "users" WHERE 1 = 0))
+    assert_params(q.params, [] of DBValue)
+  end
+end
+
+describe "SQLite dialect" do
+  knex = Knex.new(Dialect::SQLite)
+
+  it "compiles basic SELECT and column SELECT" do
+    q1 = knex.table("users").to_sql
+    assert_eq(q1.sql, %(SELECT * FROM "users"))
+    assert_params(q1.params, [] of DBValue)
+
+    q2 = knex.from("users").select(["id", "email"]).to_sql
+    assert_eq(q2.sql, %(SELECT "id", "email" FROM "users"))
+    assert_params(q2.params, [] of DBValue)
+  end
+
+  it "compiles WHERE (AND / OR), WHERE IN, WHERE NULL, WHERE NOT NULL" do
+    q = knex
+      .table("users")
+      .select(["id"])
+      .where("status", "=", "active")
+      .or_where("role", "=", "admin")
+      .where_in("id", [1, 2, 3])
+      .where_null("deleted_at")
+      .where_not_null("confirmed_at")
+      .to_sql
+
+    assert_eq(
+      q.sql,
+      %(SELECT "id" FROM "users" WHERE "status" = ? OR "role" = ? AND "id" IN (?, ?, ?) AND "deleted_at" IS NULL AND "confirmed_at" IS NOT NULL)
+    )
+    assert_params(q.params, ["active", "admin", 1, 2, 3] of DBValue)
+  end
+
+  it "compiles ORDER BY, LIMIT, OFFSET" do
+    q = knex
+      .table("tasks")
+      .order_by("priority", "DESC")
+      .order_by("created_at")
+      .limit(5)
+      .offset(15)
+      .to_sql
+
+    assert_eq(
+      q.sql,
+      %(SELECT * FROM "tasks" ORDER BY "priority" DESC, "created_at" ASC LIMIT 5 OFFSET 15)
+    )
+    assert_params(q.params, [] of DBValue)
+  end
+
+  it "compiles INSERT, UPDATE, DELETE" do
+    insert_data = [{"title", "Write tests".as(DBValue)}, {"done", false.as(DBValue)}]
+    q_ins = knex.table("tasks").insert(insert_data).to_sql
+    assert_eq(q_ins.sql, %(INSERT INTO "tasks" ("title", "done") VALUES (?, ?)))
+    assert_params(q_ins.params, ["Write tests", false] of DBValue)
+
+    update_data = [{"done", true.as(DBValue)}]
+    q_upd = knex.table("tasks").update(update_data).where("id", "=", 42).to_sql
+    assert_eq(q_upd.sql, %(UPDATE "tasks" SET "done" = ? WHERE "id" = ?))
+    assert_params(q_upd.params, [true, 42] of DBValue)
+
+    q_del = knex.table("tasks").delete.where("done", "=", true).to_sql
+    assert_eq(q_del.sql, %(DELETE FROM "tasks" WHERE "done" = ?))
+    assert_params(q_del.params, [true] of DBValue)
+  end
+end

@@ -1,0 +1,50 @@
+# SQL dialect definitions and quoting/placeholder rules for iyi-knex.
+module knex/dialect
+
+# Supported SQL dialects.
+pub enum Dialect
+  MySQL
+  PostgreSQL
+  SQLite
+
+  # Quotes an SQL identifier (table or column name) according to the dialect.
+  #
+  # - MySQL uses backticks: `users`, `users`.`id`
+  # - PostgreSQL and SQLite use double quotes: "users", "users"."id"
+  # - Wildcards (`*`) are left unquoted.
+  def quote_identifier(name : String) : String
+    return "*" if name == "*"
+
+    if name.includes?(".")
+      return name.split(".").map { |part| quote_part(part) }.join(".")
+    end
+
+    quote_part(name)
+  end
+
+  # Returns the parameter placeholder for a 1-based parameter index.
+  #
+  # - MySQL and SQLite: `?`
+  # - PostgreSQL: `$1`, `$2`, `$3`, ...
+  def placeholder(index : Int32) : String
+    case self
+    in Dialect::MySQL, Dialect::SQLite
+      "?"
+    in Dialect::PostgreSQL
+      "$#{index}"
+    end
+  end
+
+  private def quote_part(part : String) : String
+    return "*" if part == "*"
+
+    case self
+    in Dialect::MySQL
+      escaped = part.gsub("`", "``")
+      "`#{escaped}`"
+    in Dialect::PostgreSQL, Dialect::SQLite
+      escaped = part.gsub("\"", "\"\"")
+      "\"#{escaped}\""
+    end
+  end
+end

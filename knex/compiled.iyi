@@ -1,0 +1,13 @@
+# Compiled SQL query representation (SQL text + bound parameters).
+module knex/compiled
+
+import db/db/value::{DBValue}
+
+# Holds a compiled SQL statement and its ordered parameter values.
+pub struct CompiledQuery
+  getter sql : String
+  getter params : Array(DBValue)
+
+  def initialize(@sql : String, @params : Array(DBValue))
+  end
+end
