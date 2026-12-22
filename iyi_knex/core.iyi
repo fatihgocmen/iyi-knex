@@ -1,12 +1,12 @@
 # Core Knex entry point, chainable QueryBuilder, and iyi-db execution helpers.
-module knex/core
+module iyi_knex/core
 
 import db
 import db/db/core::{Database, ResultSet}
 import db/db/errors::{DBError}
 import db/db/value::{DBValue, ExecResult, to_db_value}
-import knex/dialect::{Dialect}
-import knex/compiled::{CompiledQuery}
+import iyi_knex/dialect::{Dialect}
+import iyi_knex/compiled::{CompiledQuery}
 
 pub VERSION = "0.1.0"
 

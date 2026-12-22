@@ -1,10 +1,11 @@
 # Unit tests for iyi-knex SQL compilation across MySQL, PostgreSQL, and SQLite.
-module knex/builder_test
+module iyi_knex/builder_test
 
 import db/db/value::{DBValue}
-import knex/dialect::{Dialect}
-import knex/compiled::{CompiledQuery}
-import knex/core::{Knex}
+import iyi_knex::{create}
+import iyi_knex/dialect::{Dialect}
+import iyi_knex/compiled::{CompiledQuery}
+import iyi_knex/core::{Knex}
 
 def describe(name : String, & : -> Nil) : Nil
   yield
@@ -248,5 +249,13 @@ describe "SQLite dialect" do
     q_del = knex.table("tasks").delete.where("done", "=", true).to_sql
     assert_eq(q_del.sql, %(DELETE FROM "tasks" WHERE "done" = ?))
     assert_params(q_del.params, [true] of DBValue)
+  end
+end
+
+describe "Root iyi_knex entry point" do
+  it "creates a Knex instance via root create helper" do
+    q = create(Dialect::PostgreSQL).table("users").where("id", "=", 1).to_sql
+    assert_eq(q.sql, %(SELECT * FROM "users" WHERE "id" = $1))
+    assert_params(q.params, [1] of DBValue)
   end
 end

@@ -1,5 +1,5 @@
 # SQL dialect definitions and quoting/placeholder rules for iyi-knex.
-module knex/dialect
+module iyi_knex/dialect
 
 # Supported SQL dialects.
 pub enum Dialect

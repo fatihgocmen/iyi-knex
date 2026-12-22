@@ -1,5 +1,5 @@
 # Compiled SQL query representation (SQL text + bound parameters).
-module knex/compiled
+module iyi_knex/compiled
 
 import db/db/value::{DBValue}
 
