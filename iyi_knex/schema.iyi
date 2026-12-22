@@ -1,0 +1,266 @@
+# Dialect-aware DDL Schema Builder (CREATE TABLE, ALTER TABLE, DROP TABLE, RENAME TABLE).
+module iyi_knex/schema
+
+import db
+import db/db/core::{Database, Connection, Transaction}
+import db/db/errors::{DBError}
+import db/db/value::{DBValue}
+import iyi_knex/dialect::{Dialect}
+import iyi_knex/compiled::{CompiledQuery}
+
+# Represents a single column definition with fluent modifiers.
+pub class ColumnDef
+  getter name : String
+  getter sql_type : String
+  @not_null : Bool
+  @is_unique : Bool
+  @is_primary : Bool
+  @default_expr : String?
+  @ref_table : String?
+  @ref_col : String?
+
+  def initialize(@name : String, @sql_type : String)
+    @not_null = false
+    @is_unique = false
+    @is_primary = false
+    @default_expr = nil
+    @ref_table = nil
+    @ref_col = nil
+  end
+
+  def not_nullable : ColumnDef
+    @not_null = true
+    self
+  end
+
+  def nullable : ColumnDef
+    @not_null = false
+    self
+  end
+
+  def unique : ColumnDef
+    @is_unique = true
+    self
+  end
+
+  def primary : ColumnDef
+    @is_primary = true
+    self
+  end
+
+  def default_to(expr : String) : ColumnDef
+    @default_expr = expr
+    self
+  end
+
+  def references(column : String, on table : String) : ColumnDef
+    @ref_col = column
+    @ref_table = table
+    self
+  end
+
+  def to_sql(dialect : Dialect) : String
+    parts = [dialect.quote_identifier(@name), @sql_type]
+    parts << "PRIMARY KEY" if @is_primary
+    parts << "NOT NULL" if @not_null
+    parts << "UNIQUE" if @is_unique
+    if d = @default_expr
+      parts << "DEFAULT #{d}"
+    end
+    if rt = @ref_table
+      if rc = @ref_col
+        parts << "REFERENCES #{dialect.quote_identifier(rt)} (#{dialect.quote_identifier(rc)})"
+      end
+    end
+    parts.join(" ")
+  end
+end
+
+enum AlterOpKind
+  AddColumn
+  DropColumn
+  RenameColumn
+end
+
+struct AlterOp
+  getter kind : AlterOpKind
+  getter column : ColumnDef?
+  getter name : String
+  getter new_name : String
+
+  def initialize(
+    @kind : AlterOpKind,
+    @column : ColumnDef? = nil,
+    @name : String = "",
+    @new_name : String = ""
+  )
+  end
+end
+
+# Fluent table definition builder used inside `create_table` and `alter_table`.
+pub class TableBuilder
+  getter dialect : Dialect
+  getter columns : Array(ColumnDef)
+  getter alter_ops : Array(AlterOp)
+
+  def initialize(@dialect : Dialect)
+    @columns = [] of ColumnDef
+    @alter_ops = [] of AlterOp
+  end
+
+  def increments(name : String = "id") : ColumnDef
+    sql_type = case @dialect
+    in Dialect::PostgreSQL
+      "SERIAL PRIMARY KEY"
+    in Dialect::MySQL
+      "INT AUTO_INCREMENT PRIMARY KEY"
+    in Dialect::SQLite
+      "INTEGER PRIMARY KEY AUTOINCREMENT"
+    end
+    add_col(name, sql_type)
+  end
+
+  def big_increments(name : String = "id") : ColumnDef
+    sql_type = case @dialect
+    in Dialect::PostgreSQL
+      "BIGSERIAL PRIMARY KEY"
+    in Dialect::MySQL
+      "BIGINT AUTO_INCREMENT PRIMARY KEY"
+    in Dialect::SQLite
+      "INTEGER PRIMARY KEY AUTOINCREMENT"
+    end
+    add_col(name, sql_type)
+  end
+
+  def string(name : String, length : Int32 = 255) : ColumnDef
+    add_col(name, "VARCHAR(#{length})")
+  end
+
+  def text(name : String) : ColumnDef
+    add_col(name, "TEXT")
+  end
+
+  def integer(name : String) : ColumnDef
+    add_col(name, "INTEGER")
+  end
+
+  def big_integer(name : String) : ColumnDef
+    add_col(name, "BIGINT")
+  end
+
+  def boolean(name : String) : ColumnDef
+    add_col(name, "BOOLEAN")
+  end
+
+  def float(name : String) : ColumnDef
+    sql_type = case @dialect
+    in Dialect::PostgreSQL
+      "DOUBLE PRECISION"
+    in Dialect::MySQL
+      "DOUBLE"
+    in Dialect::SQLite
+      "REAL"
+    end
+    add_col(name, sql_type)
+  end
+
+  def timestamp(name : String) : ColumnDef
+    add_col(name, "TIMESTAMP")
+  end
+
+  def timestamps : Nil
+    timestamp("created_at").not_nullable.default_to("CURRENT_TIMESTAMP")
+    timestamp("updated_at").not_nullable.default_to("CURRENT_TIMESTAMP")
+    nil
+  end
+
+  def drop_column(name : String) : Nil
+    @alter_ops << AlterOp.new(AlterOpKind::DropColumn, nil, name)
+    nil
+  end
+
+  def rename_column(from : String, to : String) : Nil
+    @alter_ops << AlterOp.new(AlterOpKind::RenameColumn, nil, from, to)
+    nil
+  end
+
+  private def add_col(name : String, sql_type : String) : ColumnDef
+    col = ColumnDef.new(name, sql_type)
+    @columns << col
+    @alter_ops << AlterOp.new(AlterOpKind::AddColumn, col)
+    col
+  end
+end
+
+# Chainable DDL builder for creating, altering, renaming, and dropping tables.
+pub class SchemaBuilder
+  getter dialect : Dialect
+  @statements : Array(String)
+
+  def initialize(@dialect : Dialect)
+    @statements = [] of String
+  end
+
+  def create_table(name : String, if_not_exists : Bool = false, & : TableBuilder -> Nil) : SchemaBuilder
+    tb = TableBuilder.new(@dialect)
+    yield tb
+    cols_sql = tb.columns.map { |c| c.to_sql(@dialect) }.join(", ")
+    ine = if_not_exists ? "IF NOT EXISTS " : ""
+    @statements << "CREATE TABLE #{ine}#{@dialect.quote_identifier(name)} (#{cols_sql})"
+    self
+  end
+
+  def alter_table(name : String, & : TableBuilder -> Nil) : SchemaBuilder
+    tb = TableBuilder.new(@dialect)
+    yield tb
+    quoted_table = @dialect.quote_identifier(name)
+    tb.alter_ops.each do |op|
+      case op.kind
+      in AlterOpKind::AddColumn
+        if col = op.column
+          @statements << "ALTER TABLE #{quoted_table} ADD COLUMN #{col.to_sql(@dialect)}"
+        end
+      in AlterOpKind::DropColumn
+        @statements << "ALTER TABLE #{quoted_table} DROP COLUMN #{@dialect.quote_identifier(op.name)}"
+      in AlterOpKind::RenameColumn
+        @statements << "ALTER TABLE #{quoted_table} RENAME COLUMN #{@dialect.quote_identifier(op.name)} TO #{@dialect.quote_identifier(op.new_name)}"
+      end
+    end
+    self
+  end
+
+  def drop_table(name : String) : SchemaBuilder
+    @statements << "DROP TABLE #{@dialect.quote_identifier(name)}"
+    self
+  end
+
+  def drop_table_if_exists(name : String) : SchemaBuilder
+    @statements << "DROP TABLE IF EXISTS #{@dialect.quote_identifier(name)}"
+    self
+  end
+
+  def rename_table(from : String, to : String) : SchemaBuilder
+    @statements << "ALTER TABLE #{@dialect.quote_identifier(from)} RENAME TO #{@dialect.quote_identifier(to)}"
+    self
+  end
+
+  # Returns the ordered list of compiled DDL statements.
+  def to_sql : Array(CompiledQuery)
+    @statements.map { |sql| CompiledQuery.new(sql, [] of DBValue) }
+  end
+
+  # Executes all queued DDL statements sequentially on a `Database`, `Connection`, or `Transaction`.
+  def exec(target : Database | Connection | Transaction) : Nil | DBError
+    @statements.each do |sql|
+      case target
+      in Database
+        target.exec(sql)!
+      in Connection
+        target.exec(sql)!
+      in Transaction
+        target.connection.exec(sql)!
+      end
+    end
+    nil
+  end
+end

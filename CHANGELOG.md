@@ -8,6 +8,15 @@
 
 Bu dosya `iyi-knex` projesindeki tüm önemli değişiklikleri [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) ve [Semantic Versioning](https://semver.org/) standartlarına uygun olarak belgelemektedir.
 
+### [0.3.0] - 2026-12-22
+
+#### Eklenenler
+- İç içe parantezli `WHERE` grupları: `where_group { |g| ... }` ve `or_where_group { |g| ... }`.
+- CTE desteği: `with(name, query)` ve `with_recursive(name, query)` (PostgreSQL `$1..$N` sıralı parametre numaralandırması ile).
+- Alt sorgu (subquery) desteği: `where_in_subquery`, `where_exists`, `where_not_exists`, `from_subquery`.
+- `iyi-db` `Transaction` & `Connection` desteği: `Executor = Database | Connection | Transaction` ve `knex.transaction(conn) { |tx| ... }`.
+- `iyi_knex/schema.iyi`: `SchemaBuilder`, `TableBuilder` ve `ColumnDef` ile dialect uyumlu `create_table`, `alter_table`, `rename_table`, `drop_table`, `drop_table_if_exists`.
+
 ### [0.2.0] - 2026-12-22
 
 #### Eklenenler
@@ -34,6 +43,15 @@ Bu dosya `iyi-knex` projesindeki tüm önemli değişiklikleri [Keep a Changelog
 
 All notable changes to `iyi-knex` are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+### [0.3.0] - 2026-12-22
+
+#### Added
+- Nested parenthesized `WHERE` groups: `where_group { |g| ... }` and `or_where_group { |g| ... }`.
+- CTE support: `with(name, query)` and `with_recursive(name, query)` with continuous PostgreSQL `$1..$N` placeholder numbering.
+- Subquery support: `where_in_subquery`, `where_exists`, `where_not_exists`, and `from_subquery`.
+- `iyi-db` `Transaction` & `Connection` support via `Executor = Database | Connection | Transaction` and `knex.transaction(conn) { |tx| ... }`.
+- `iyi_knex/schema.iyi`: Dialect-aware `SchemaBuilder`, `TableBuilder`, and `ColumnDef` (`create_table`, `alter_table`, `rename_table`, `drop_table`, `drop_table_if_exists`).
+
 ### [0.2.0] - 2026-12-22
 
 #### Added
@@ -54,5 +72,6 @@ All notable changes to `iyi-knex` are documented in this file following [Keep a 
 - `iyi_knex/builder_test.iyi`: Database-free SQL compilation unit tests covering MySQL, PostgreSQL, SQLite, and the root entry point.
 - Bilingual (TR/EN) `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `ROADMAP.md`, and MIT `LICENSE`.
 
+[0.3.0]: https://github.com/fatihgocmen/iyi-knex/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/fatihgocmen/iyi-knex/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/fatihgocmen/iyi-knex/releases/tag/v0.1.0

@@ -2,13 +2,17 @@
 module iyi_knex/core
 
 import db
-import db/db/core::{Database, ResultSet}
+import db/db/core::{Database, Connection, Transaction, ResultSet}
 import db/db/errors::{DBError}
 import db/db/value::{DBValue, ExecResult, to_db_value}
 import iyi_knex/dialect::{Dialect}
 import iyi_knex/compiled::{CompiledQuery}
+import iyi_knex/schema::{SchemaBuilder}
 
-pub VERSION = "0.2.0"
+pub VERSION = "0.3.0"
+
+# Any `iyi-db` execution target: pooled `Database`, single `Connection`, or active `Transaction`.
+pub alias Executor = Database | Connection | Transaction
 
 enum QueryKind
   Select
@@ -42,6 +46,15 @@ struct JoinClause
   end
 end
 
+struct CteClause
+  getter name : String
+  getter query : QueryBuilder
+  getter recursive : Bool
+
+  def initialize(@name : String, @query : QueryBuilder, @recursive : Bool = false)
+  end
+end
+
 enum WhereCombinator
   And
   Or
@@ -52,23 +65,31 @@ enum WhereKind
   In
   Null
   NotNull
+  Group
+  InSubquery
+  Exists
+  NotExists
 end
 
-struct WhereClause
+class WhereClause
   getter combinator : WhereCombinator
   getter kind : WhereKind
   getter column : String
   getter op : String
   getter value : DBValue
   getter values : Array(DBValue)
+  getter sub_clauses : Array(WhereClause)
+  getter subquery : QueryBuilder?
 
   def initialize(
     @combinator : WhereCombinator,
     @kind : WhereKind,
-    @column : String,
+    @column : String = "",
     @op : String = "",
     @value : DBValue = nil,
-    @values : Array(DBValue) = [] of DBValue
+    @values : Array(DBValue) = [] of DBValue,
+    @sub_clauses : Array(WhereClause) = [] of WhereClause,
+    @subquery : QueryBuilder? = nil
   )
   end
 end
@@ -81,7 +102,7 @@ struct OrderClause
   end
 end
 
-# Entry point for creating dialect-aware QueryBuilder instances.
+# Entry point for creating dialect-aware QueryBuilder and SchemaBuilder instances.
 pub class Knex
   getter dialect : Dialect
 
@@ -98,20 +119,43 @@ pub class Knex
     table(table_name)
   end
 
+  # Starts a query selecting from a subquery `FROM (...) AS alias_name`.
+  def from_subquery(subquery : QueryBuilder, alias_name : String) : QueryBuilder
+    QueryBuilder.new(@dialect, "").from_subquery(subquery, alias_name)
+  end
+
   # Creates a raw SQL query builder.
   def raw(sql : String, params : Array(DBValue) = [] of DBValue) : QueryBuilder
     QueryBuilder.new(@dialect, "").raw(sql, params)
   end
+
+  # Creates a dialect-aware `SchemaBuilder` for DDL operations.
+  def schema : SchemaBuilder
+    SchemaBuilder.new(@dialect)
+  end
+
+  # Runs a block inside an `iyi-db` transaction on a `Database` or `Connection`.
+  def transaction(conn : Database | Connection, & : Transaction -> U) : U | DBError forall U
+    case conn
+    in Database
+      conn.transaction { |tx| yield tx }
+    in Connection
+      conn.transaction { |tx| yield tx }
+    end
+  end
 end
 
 # Chainable, type-safe SQL query builder that compiles to `CompiledQuery`
-# and executes against an `iyi-db` `Database`.
+# and executes against an `iyi-db` `Database`, `Connection`, or `Transaction`.
 pub class QueryBuilder
   getter dialect : Dialect
   getter table_name : String
 
   @kind : QueryKind
   @distinct : Bool
+  @ctes : Array(CteClause)
+  @from_sub : QueryBuilder?
+  @from_alias : String
   @columns : Array(String)
   @joins : Array(JoinClause)
   @wheres : Array(WhereClause)
@@ -130,6 +174,9 @@ pub class QueryBuilder
   def initialize(@dialect : Dialect, @table_name : String)
     @kind = QueryKind::Select
     @distinct = false
+    @ctes = [] of CteClause
+    @from_sub = nil
+    @from_alias = ""
     @columns = [] of String
     @joins = [] of JoinClause
     @wheres = [] of WhereClause
@@ -144,6 +191,25 @@ pub class QueryBuilder
     @returning_cols = [] of String
     @raw_sql = ""
     @raw_params = [] of DBValue
+  end
+
+  # Attaches a Common Table Expression (`WITH name AS (...)`).
+  def with(name : String, query : QueryBuilder) : QueryBuilder
+    @ctes << CteClause.new(name, query, false)
+    self
+  end
+
+  # Attaches a recursive Common Table Expression (`WITH RECURSIVE name AS (...)`).
+  def with_recursive(name : String, query : QueryBuilder) : QueryBuilder
+    @ctes << CteClause.new(name, query, true)
+    self
+  end
+
+  # Uses a subquery as the `FROM (...) AS alias_name` source.
+  def from_subquery(subquery : QueryBuilder, alias_name : String) : QueryBuilder
+    @from_sub = subquery
+    @from_alias = alias_name
+    self
   end
 
   # Marks the `SELECT` query as `SELECT DISTINCT`.
@@ -194,11 +260,45 @@ pub class QueryBuilder
     self
   end
 
+  # Adds an `AND` parenthesized nested `WHERE (...)` group.
+  def where_group(& : QueryBuilder -> Nil) : QueryBuilder
+    sub = QueryBuilder.new(@dialect, @table_name)
+    yield sub
+    @wheres << WhereClause.new(WhereCombinator::And, WhereKind::Group, "", "", nil, [] of DBValue, sub.where_clauses)
+    self
+  end
+
+  # Adds an `OR` parenthesized nested `WHERE (...)` group.
+  def or_where_group(& : QueryBuilder -> Nil) : QueryBuilder
+    sub = QueryBuilder.new(@dialect, @table_name)
+    yield sub
+    @wheres << WhereClause.new(WhereCombinator::Or, WhereKind::Group, "", "", nil, [] of DBValue, sub.where_clauses)
+    self
+  end
+
   # Adds an `AND` `WHERE column IN (...)` condition.
   def where_in(column : String, values : Array(T)) : QueryBuilder forall T
     converted = [] of DBValue
     values.each { |v| converted << to_db_value(v) }
     @wheres << WhereClause.new(WhereCombinator::And, WhereKind::In, column, "", nil, converted)
+    self
+  end
+
+  # Adds an `AND` `WHERE column IN (subquery)` condition.
+  def where_in_subquery(column : String, subquery : QueryBuilder) : QueryBuilder
+    @wheres << WhereClause.new(WhereCombinator::And, WhereKind::InSubquery, column, "", nil, [] of DBValue, [] of WhereClause, subquery)
+    self
+  end
+
+  # Adds an `AND` `WHERE EXISTS (subquery)` condition.
+  def where_exists(subquery : QueryBuilder) : QueryBuilder
+    @wheres << WhereClause.new(WhereCombinator::And, WhereKind::Exists, "", "", nil, [] of DBValue, [] of WhereClause, subquery)
+    self
+  end
+
+  # Adds an `AND` `WHERE NOT EXISTS (subquery)` condition.
+  def where_not_exists(subquery : QueryBuilder) : QueryBuilder
+    @wheres << WhereClause.new(WhereCombinator::And, WhereKind::NotExists, "", "", nil, [] of DBValue, [] of WhereClause, subquery)
     self
   end
 
@@ -302,29 +402,19 @@ pub class QueryBuilder
   # Compiles the builder into a `CompiledQuery` containing the SQL string
   # and ordered parameter array.
   def to_sql : CompiledQuery
-    case @kind
-    in QueryKind::Select
-      compile_select
-    in QueryKind::Insert
-      compile_insert
-    in QueryKind::InsertMany
-      compile_insert_many
-    in QueryKind::Update
-      compile_update
-    in QueryKind::Delete
-      compile_delete
-    in QueryKind::Raw
-      CompiledQuery.new(@raw_sql, @raw_params.dup)
-    end
+    params = [] of DBValue
+    sql, _ = compile_into(params, 1)
+    CompiledQuery.new(sql, params)
   end
 
-  # Compiles a `SELECT COUNT(column)` query preserving joins and WHERE clauses.
+  # Compiles a `SELECT COUNT(column)` query preserving CTEs, joins, and WHERE clauses.
   def to_count_sql(column : String = "*") : CompiledQuery
     params = [] of DBValue
-    param_index = 1
+    cte_sql, param_index = compile_ctes(params, 1)
+    from_sql, param_index = compile_from(params, param_index)
 
     col_expr = quote_column_or_expr(column)
-    sql = "SELECT COUNT(#{col_expr}) FROM #{@dialect.quote_identifier(@table_name)}"
+    sql = "#{cte_sql}SELECT COUNT(#{col_expr}) FROM #{from_sql}"
     sql = sql + compile_joins
 
     where_sql, _ = compile_conditions(" WHERE ", @wheres, params, param_index)
@@ -333,12 +423,13 @@ pub class QueryBuilder
     CompiledQuery.new(sql, params)
   end
 
-  # Compiles a `SELECT 1 ... LIMIT 1` existence check preserving joins and WHERE clauses.
+  # Compiles a `SELECT 1 ... LIMIT 1` existence check preserving CTEs, joins, and WHERE clauses.
   def to_exists_sql : CompiledQuery
     params = [] of DBValue
-    param_index = 1
+    cte_sql, param_index = compile_ctes(params, 1)
+    from_sql, param_index = compile_from(params, param_index)
 
-    sql = "SELECT 1 FROM #{@dialect.quote_identifier(@table_name)}"
+    sql = "#{cte_sql}SELECT 1 FROM #{from_sql}"
     sql = sql + compile_joins
 
     where_sql, _ = compile_conditions(" WHERE ", @wheres, params, param_index)
@@ -347,37 +438,64 @@ pub class QueryBuilder
     CompiledQuery.new(sql, params)
   end
 
-  # Executes a non-query statement (INSERT, UPDATE, DELETE, DDL) on *conn*.
-  def exec(conn : Database) : ExecResult | DBError
+  # Executes a non-query statement (INSERT, UPDATE, DELETE, DDL) on *target*
+  # (`Database`, `Connection`, or `Transaction`).
+  def exec(target : Executor) : ExecResult | DBError
     compiled = to_sql
-    conn.exec(compiled.sql, args: compiled.params)
-  end
-
-  # Executes a query on *conn* and yields the `ResultSet` to the block.
-  def query(conn : Database, & : ResultSet -> Nil | DBError) : Nil | DBError
-    compiled = to_sql
-    conn.query(compiled.sql, args: compiled.params) do |rs|
-      yield rs
+    case target
+    in Database
+      target.exec(compiled.sql, args: compiled.params)
+    in Connection
+      target.exec(compiled.sql, args: compiled.params)
+    in Transaction
+      target.connection.exec(compiled.sql, args: compiled.params)
     end
   end
 
-  # Executes the query with `LIMIT 1` and yields the first row's `ResultSet`
-  # to the block. Returns `nil` when no row matches, or `DBError` on failure.
-  def first(conn : Database, & : ResultSet -> U) : U | Nil | DBError forall U
+  # Executes a query on *target* (`Database`, `Connection`, or `Transaction`)
+  # and yields the `ResultSet` to the block.
+  def query(target : Executor, & : ResultSet -> Nil | DBError) : Nil | DBError
+    compiled = to_sql
+    case target
+    in Database
+      target.query(compiled.sql, args: compiled.params) { |rs| yield rs }
+    in Connection
+      target.query(compiled.sql, args: compiled.params) { |rs| yield rs }
+    in Transaction
+      target.connection.query(compiled.sql, args: compiled.params) { |rs| yield rs }
+    end
+  end
+
+  # Executes the query with `LIMIT 1` on *target* and yields the first row's
+  # `ResultSet` to the block. Returns `nil` when no row matches, or `DBError` on failure.
+  def first(target : Executor, & : ResultSet -> U) : U | Nil | DBError forall U
     saved_limit = @limit_count
     @limit_count = 1_i64
     compiled = to_sql
     @limit_count = saved_limit
 
-    conn.query_one?(compiled.sql, args: compiled.params) do |rs|
-      yield rs
+    case target
+    in Database
+      target.query_one?(compiled.sql, args: compiled.params) { |rs| yield rs }
+    in Connection
+      target.query_one?(compiled.sql, args: compiled.params) { |rs| yield rs }
+    in Transaction
+      target.connection.query_one?(compiled.sql, args: compiled.params) { |rs| yield rs }
     end
   end
 
-  # Executes a `COUNT(column)` query on *conn* and returns the row count as `Int64`.
-  def count(conn : Database, column : String = "*") : Int64 | DBError
+  # Executes a `COUNT(column)` query on *target* and returns the row count as `Int64`.
+  def count(target : Executor, column : String = "*") : Int64 | DBError
     compiled = to_count_sql(column)
-    raw_val = conn.scalar(compiled.sql, args: compiled.params)!
+    raw_val = case target
+    in Database
+      target.scalar(compiled.sql, args: compiled.params)!
+    in Connection
+      target.scalar(compiled.sql, args: compiled.params)!
+    in Transaction
+      target.connection.scalar(compiled.sql, args: compiled.params)!
+    end
+
     case raw_val
     when Int64
       raw_val
@@ -400,16 +518,72 @@ pub class QueryBuilder
     end
   end
 
-  # Checks whether at least one matching row exists in *conn*.
-  def exists(conn : Database) : Bool | DBError
+  # Checks whether at least one matching row exists in *target*.
+  def exists(target : Executor) : Bool | DBError
     compiled = to_exists_sql
-    found = conn.query_one?(compiled.sql, args: compiled.params) { |_rs| true }!
+    found = case target
+    in Database
+      target.query_one?(compiled.sql, args: compiled.params) { |_rs| true }!
+    in Connection
+      target.query_one?(compiled.sql, args: compiled.params) { |_rs| true }!
+    in Transaction
+      target.connection.query_one?(compiled.sql, args: compiled.params) { |_rs| true }!
+    end
     found == true
   end
 
-  private def compile_select : CompiledQuery
-    params = [] of DBValue
-    param_index = 1
+  protected def where_clauses : Array(WhereClause)
+    @wheres
+  end
+
+  protected def compile_into(params : Array(DBValue), start_index : Int32) : Tuple(String, Int32)
+    cte_sql, param_index = compile_ctes(params, start_index)
+    body_sql, next_index = case @kind
+    in QueryKind::Select
+      compile_select(params, param_index)
+    in QueryKind::Insert
+      compile_insert(params, param_index)
+    in QueryKind::InsertMany
+      compile_insert_many(params, param_index)
+    in QueryKind::Update
+      compile_update(params, param_index)
+    in QueryKind::Delete
+      compile_delete(params, param_index)
+    in QueryKind::Raw
+      @raw_params.each { |p| params << p }
+      {@raw_sql, param_index + @raw_params.size}
+    end
+    {cte_sql + body_sql, next_index}
+  end
+
+  private def compile_ctes(params : Array(DBValue), start_index : Int32) : Tuple(String, Int32)
+    return {"", start_index} if @ctes.empty?
+
+    param_index = start_index
+    has_recursive = false
+    parts = [] of String
+
+    @ctes.each do |cte|
+      has_recursive = true if cte.recursive
+      sub_sql, param_index = cte.query.compile_into(params, param_index)
+      parts << "#{@dialect.quote_identifier(cte.name)} AS (#{sub_sql})"
+    end
+
+    keyword = has_recursive ? "WITH RECURSIVE " : "WITH "
+    {keyword + parts.join(", ") + " ", param_index}
+  end
+
+  private def compile_from(params : Array(DBValue), start_index : Int32) : Tuple(String, Int32)
+    if sub = @from_sub
+      sub_sql, next_index = sub.compile_into(params, start_index)
+      {"(#{sub_sql}) AS #{@dialect.quote_identifier(@from_alias)}", next_index}
+    else
+      {@dialect.quote_identifier(@table_name), start_index}
+    end
+  end
+
+  private def compile_select(params : Array(DBValue), start_index : Int32) : Tuple(String, Int32)
+    param_index = start_index
 
     cols = if @columns.empty?
       "*"
@@ -417,8 +591,9 @@ pub class QueryBuilder
       @columns.map { |col| quote_column_or_expr(col) }.join(", ")
     end
 
+    from_sql, param_index = compile_from(params, param_index)
     distinct_prefix = @distinct ? "DISTINCT " : ""
-    sql = "SELECT #{distinct_prefix}#{cols} FROM #{@dialect.quote_identifier(@table_name)}"
+    sql = "SELECT #{distinct_prefix}#{cols} FROM #{from_sql}"
     sql = sql + compile_joins
 
     where_sql, param_index = compile_conditions(" WHERE ", @wheres, params, param_index)
@@ -447,12 +622,11 @@ pub class QueryBuilder
       sql = sql + " OFFSET #{off}"
     end
 
-    CompiledQuery.new(sql, params)
+    {sql, param_index}
   end
 
-  private def compile_insert : CompiledQuery
-    params = [] of DBValue
-    param_index = 1
+  private def compile_insert(params : Array(DBValue), start_index : Int32) : Tuple(String, Int32)
+    param_index = start_index
 
     cols = [] of String
     placeholders = [] of String
@@ -466,16 +640,15 @@ pub class QueryBuilder
 
     sql = "INSERT INTO #{@dialect.quote_identifier(@table_name)} (#{cols.join(", ")}) VALUES (#{placeholders.join(", ")})"
     sql = sql + compile_returning
-    CompiledQuery.new(sql, params)
+    {sql, param_index}
   end
 
-  private def compile_insert_many : CompiledQuery
-    params = [] of DBValue
-    param_index = 1
+  private def compile_insert_many(params : Array(DBValue), start_index : Int32) : Tuple(String, Int32)
+    param_index = start_index
 
     if @insert_many_data.empty?
       sql = "INSERT INTO #{@dialect.quote_identifier(@table_name)} DEFAULT VALUES" + compile_returning
-      return CompiledQuery.new(sql, params)
+      return {sql, param_index}
     end
 
     first_row = @insert_many_data[0]
@@ -494,12 +667,11 @@ pub class QueryBuilder
 
     sql = "INSERT INTO #{@dialect.quote_identifier(@table_name)} (#{cols.join(", ")}) VALUES #{value_groups.join(", ")}"
     sql = sql + compile_returning
-    CompiledQuery.new(sql, params)
+    {sql, param_index}
   end
 
-  private def compile_update : CompiledQuery
-    params = [] of DBValue
-    param_index = 1
+  private def compile_update(params : Array(DBValue), start_index : Int32) : Tuple(String, Int32)
+    param_index = start_index
 
     assignments = [] of String
     @update_data.each do |pair|
@@ -513,19 +685,18 @@ pub class QueryBuilder
     where_sql, param_index = compile_conditions(" WHERE ", @wheres, params, param_index)
     sql = sql + where_sql + compile_returning
 
-    CompiledQuery.new(sql, params)
+    {sql, param_index}
   end
 
-  private def compile_delete : CompiledQuery
-    params = [] of DBValue
-    param_index = 1
+  private def compile_delete(params : Array(DBValue), start_index : Int32) : Tuple(String, Int32)
+    param_index = start_index
 
     sql = "DELETE FROM #{@dialect.quote_identifier(@table_name)}"
 
     where_sql, param_index = compile_conditions(" WHERE ", @wheres, params, param_index)
     sql = sql + where_sql + compile_returning
 
-    CompiledQuery.new(sql, params)
+    {sql, param_index}
   end
 
   private def compile_joins : String
@@ -587,15 +758,15 @@ pub class QueryBuilder
         end
       end
 
-      quoted_col = quote_column_or_expr(clause.column)
-
       fragment = case clause.kind
       in WhereKind::Basic
+        quoted_col = quote_column_or_expr(clause.column)
         ph = @dialect.placeholder(param_index)
         params << clause.value
         param_index = param_index + 1
         "#{quoted_col} #{clause.op} #{ph}"
       in WhereKind::In
+        quoted_col = quote_column_or_expr(clause.column)
         if clause.values.empty?
           "1 = 0"
         else
@@ -608,9 +779,38 @@ pub class QueryBuilder
           "#{quoted_col} IN (#{phs.join(", ")})"
         end
       in WhereKind::Null
-        "#{quoted_col} IS NULL"
+        "#{quote_column_or_expr(clause.column)} IS NULL"
       in WhereKind::NotNull
-        "#{quoted_col} IS NOT NULL"
+        "#{quote_column_or_expr(clause.column)} IS NOT NULL"
+      in WhereKind::Group
+        if clause.sub_clauses.empty?
+          "1 = 1"
+        else
+          inner_sql, param_index = compile_conditions("", clause.sub_clauses, params, param_index)
+          "(#{inner_sql})"
+        end
+      in WhereKind::InSubquery
+        quoted_col = quote_column_or_expr(clause.column)
+        if sub = clause.subquery
+          sub_sql, param_index = sub.compile_into(params, param_index)
+          "#{quoted_col} IN (#{sub_sql})"
+        else
+          "1 = 0"
+        end
+      in WhereKind::Exists
+        if sub = clause.subquery
+          sub_sql, param_index = sub.compile_into(params, param_index)
+          "EXISTS (#{sub_sql})"
+        else
+          "1 = 0"
+        end
+      in WhereKind::NotExists
+        if sub = clause.subquery
+          sub_sql, param_index = sub.compile_into(params, param_index)
+          "NOT EXISTS (#{sub_sql})"
+        else
+          "1 = 1"
+        end
       end
 
       parts << (prefix + fragment)

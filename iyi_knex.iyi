@@ -1,16 +1,17 @@
 # Root entry point for iyi-knex.
 #
-# Re-exports the dialect, compiled query, and core modules, and provides
+# Re-exports the dialect, compiled query, schema, and core modules, and provides
 # `create(dialect)` as a shortcut for `Knex.new(dialect)`.
 module iyi_knex
 
 pub import iyi_knex/dialect
 pub import iyi_knex/compiled
+pub import iyi_knex/schema
 pub import iyi_knex/core
 
 import iyi_knex/core::{Knex}
 
-pub VERSION = "0.2.0"
+pub VERSION = "0.3.0"
 
 pub def create(dialect : Dialect::Dialect) : Knex
   Knex.new(dialect)

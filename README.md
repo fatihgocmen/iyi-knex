@@ -6,7 +6,7 @@
 
 ## Türkçe
 
-[iyi](https://iyi.dev) (`0.22.0+`) programlama dili için [Knex.js](https://knexjs.org/) esinli, hafif, zincirlenebilir ve tip güvenli bir SQL Query Builder paketi (`v0.2.0`).
+[iyi](https://iyi.dev) (`0.22.0+`) programlama dili için [Knex.js](https://knexjs.org/) esinli, hafif, zincirlenebilir ve tip güvenli bir SQL Query Builder paketi (`v0.3.0`).
 
 `iyi-knex`, kendi TCP/protokol veya connection pool katmanını yazmaz; doğrudan [github.com/iyilang/db](https://github.com/iyilang/db) (`v0.6.0`) ortak veritabanı arayüzü üzerinde çalışır.
 
@@ -15,8 +15,9 @@
 - **Kapalı Tipler & Tip Güvenliği:** `iyi 0.22.0+` kurallarına uygun `enum`, `struct` ve `class` mimarisi.
 - **Exception Yok (Değer Olarak Hata):** Tüm çalıştırma metotları `ExecResult | DBError` veya `Nil | DBError` döndürür.
 - **Çoklu Dialect Desteği:** MySQL, PostgreSQL ve SQLite için otomatik tanımlayıcı kaçışı (identifier quoting) ve parametre yer tutucuları (placeholder).
-- **Zincirlenebilir API:** `distinct`, `select`, `join`, `inner_join`, `left_join`, `right_join`, `where`, `or_where`, `where_in`, `where_null`, `where_not_null`, `group_by`, `having`, `or_having`, `order_by`, `limit`, `offset`, `insert`, `insert_many`, `update`, `delete`, `returning`, `raw`.
-- **Doğrudan `iyi-db` Entegrasyonu:** `to_sql()` ile derlenen sorguları `exec(conn)`, `query(conn)`, `first(conn)`, `count(conn)` ve `exists(conn)` ile doğrudan çalıştırma.
+- **Zincirlenebilir API:** `with`, `with_recursive`, `from_subquery`, `distinct`, `select`, `join`, `inner_join`, `left_join`, `right_join`, `where`, `or_where`, `where_group`, `or_where_group`, `where_in`, `where_in_subquery`, `where_exists`, `where_not_exists`, `where_null`, `where_not_null`, `group_by`, `having`, `or_having`, `order_by`, `limit`, `offset`, `insert`, `insert_many`, `update`, `delete`, `returning`, `raw`.
+- **Schema Builder (DDL):** `create_table`, `alter_table`, `rename_table`, `drop_table`, `drop_table_if_exists`.
+- **Doğrudan `iyi-db` Entegrasyonu:** `Database`, `Connection` ve `Transaction` üzerinde `exec`, `query`, `first`, `count`, `exists` ve `knex.transaction(conn) { |tx| ... }`.
 
 ### Proje Yapısı
 
@@ -27,6 +28,7 @@ iyi-knex/
 ├── iyi_knex/
 │   ├── dialect.iyi
 │   ├── compiled.iyi
+│   ├── schema.iyi
 │   ├── core.iyi
 │   └── builder_test.iyi
 ├── README.md
@@ -48,7 +50,7 @@ iyi get github.com/iyilang/db --as db
 `iyi.mod` dosyanızda aşağıdaki bağımlılıklar yer alacaktır:
 
 ```text
-require github.com/fatihgocmen/iyi-knex v0.2.0 as knex
+require github.com/fatihgocmen/iyi-knex v0.3.0 as knex
 require github.com/iyilang/db v0.6.0 as db
 ```
 
@@ -174,15 +176,15 @@ in DBError
 end
 ```
 
-### v0.2.0 API Özeti
+### v0.3.0 API Özeti
 
-- **Kök Modül (`iyi_knex.iyi`):** `import knex` (`pub import` ile `iyi_knex/dialect`, `iyi_knex/compiled`, `iyi_knex/core`), `VERSION`, `create(dialect)`
-- **Giriş:** `Knex.new(dialect)`, `knex.table(name)`, `knex.from(name)`, `knex.raw(sql, params)`
-- **Seçim, Join & Gruplama:** `distinct()`, `select(cols)`, `join(t, c1, op, c2)`, `inner_join(...)`, `left_join(...)`, `right_join(...)`, `group_by(col_or_cols)`, `having(col, op, val)`, `or_having(col, op, val)`
-- **Filtreleme & Sıralama:** `where(col, op, val)`, `or_where(col, op, val)`, `where_in(col, values)`, `where_null(col)`, `where_not_null(col)`, `order_by(col, direction = "ASC")`, `limit(count)`, `offset(count)`
+- **Kök Modül (`iyi_knex.iyi`):** `import knex` (`pub import` ile `iyi_knex/dialect`, `iyi_knex/compiled`, `iyi_knex/schema`, `iyi_knex/core`), `VERSION`, `create(dialect)`
+- **Giriş:** `Knex.new(dialect)`, `knex.table(name)`, `knex.from(name)`, `knex.from_subquery(sub, alias)`, `knex.raw(sql, params)`, `knex.schema`, `knex.transaction(conn) { |tx| ... }`
+- **CTE, Join & Gruplama:** `with(name, sub)`, `with_recursive(name, sub)`, `distinct()`, `select(cols)`, `join`, `inner_join`, `left_join`, `right_join`, `group_by(col_or_cols)`, `having`, `or_having`
+- **Filtreleme & Alt Sorgular:** `where`, `or_where`, `where_group { |g| ... }`, `or_where_group { |g| ... }`, `where_in`, `where_in_subquery`, `where_exists`, `where_not_exists`, `where_null`, `where_not_null`, `order_by`, `limit`, `offset`
 - **Yazma:** `insert(data)`, `insert_many(rows)`, `update(data)`, `delete()`, `returning(cols)` (PostgreSQL & SQLite)
-- **Ham Sorgu:** `raw(sql, params)`
-- **Derleme & Çalıştırma:** `to_sql()`, `to_count_sql(col = "*")`, `to_exists_sql()`, `exec(conn) -> ExecResult | DBError`, `query(conn, &block) -> Nil | DBError`, `first(conn, &block) -> U | Nil | DBError`, `count(conn, col = "*") -> Int64 | DBError`, `exists(conn) -> Bool | DBError`
+- **Schema Builder (`iyi_knex/schema.iyi`):** `create_table`, `alter_table` (`add` / `rename_column` / `drop_column`), `rename_table`, `drop_table`, `drop_table_if_exists`, `to_sql()`, `exec(target)`
+- **Derleme & Çalıştırma (`Executor = Database | Connection | Transaction`):** `to_sql()`, `to_count_sql(col = "*")`, `to_exists_sql()`, `exec(target)`, `query(target, &block)`, `first(target, &block)`, `count(target, col = "*")`, `exists(target)`
 
 ### Testleri Çalıştırma
 
@@ -196,7 +198,7 @@ iyi test
 
 ## English
 
-A lightweight, chainable, type-safe SQL Query Builder for the [iyi](https://iyi.dev) (`0.22.0+`) programming language inspired by [Knex.js](https://knexjs.org/) (`v0.2.0`).
+A lightweight, chainable, type-safe SQL Query Builder for the [iyi](https://iyi.dev) (`0.22.0+`) programming language inspired by [Knex.js](https://knexjs.org/) (`v0.3.0`).
 
 `iyi-knex` does not implement its own TCP/protocol layer or connection pool; it builds directly on top of the [github.com/iyilang/db](https://github.com/iyilang/db) (`v0.6.0`) common database interface.
 
@@ -205,8 +207,9 @@ A lightweight, chainable, type-safe SQL Query Builder for the [iyi](https://iyi.
 - **Closed Types & Type Safety:** Built with `enum`, `struct`, and `class` following `iyi 0.22.0+` rules.
 - **No Exceptions (Errors as Values):** All execution methods return `ExecResult | DBError` or `Nil | DBError`.
 - **Multi-Dialect Support:** Automatic identifier quoting and parameter placeholders for MySQL, PostgreSQL, and SQLite.
-- **Chainable API:** `distinct`, `select`, `join`, `inner_join`, `left_join`, `right_join`, `where`, `or_where`, `where_in`, `where_null`, `where_not_null`, `group_by`, `having`, `or_having`, `order_by`, `limit`, `offset`, `insert`, `insert_many`, `update`, `delete`, `returning`, `raw`.
-- **Direct `iyi-db` Integration:** Compile with `to_sql()` or execute directly against a `Database` via `exec(conn)`, `query(conn)`, `first(conn)`, `count(conn)`, and `exists(conn)`.
+- **Chainable API:** `with`, `with_recursive`, `from_subquery`, `distinct`, `select`, `join`, `inner_join`, `left_join`, `right_join`, `where`, `or_where`, `where_group`, `or_where_group`, `where_in`, `where_in_subquery`, `where_exists`, `where_not_exists`, `where_null`, `where_not_null`, `group_by`, `having`, `or_having`, `order_by`, `limit`, `offset`, `insert`, `insert_many`, `update`, `delete`, `returning`, `raw`.
+- **Schema Builder (DDL):** `create_table`, `alter_table`, `rename_table`, `drop_table`, `drop_table_if_exists`.
+- **Direct `iyi-db` Integration:** Execute across `Database`, `Connection`, and `Transaction` via `exec`, `query`, `first`, `count`, `exists`, and `knex.transaction(conn) { |tx| ... }`.
 
 ### Project Structure
 
@@ -217,6 +220,7 @@ iyi-knex/
 ├── iyi_knex/
 │   ├── dialect.iyi
 │   ├── compiled.iyi
+│   ├── schema.iyi
 │   ├── core.iyi
 │   └── builder_test.iyi
 ├── README.md
@@ -238,7 +242,7 @@ iyi get github.com/iyilang/db --as db
 Your `iyi.mod` will contain:
 
 ```text
-require github.com/fatihgocmen/iyi-knex v0.2.0 as knex
+require github.com/fatihgocmen/iyi-knex v0.3.0 as knex
 require github.com/iyilang/db v0.6.0 as db
 ```
 
@@ -364,15 +368,15 @@ in DBError
 end
 ```
 
-### v0.2.0 API Summary
+### v0.3.0 API Summary
 
-- **Root Module (`iyi_knex.iyi`):** `import knex` (`pub import` for `iyi_knex/dialect`, `iyi_knex/compiled`, `iyi_knex/core`), `VERSION`, `create(dialect)`
-- **Entry:** `Knex.new(dialect)`, `knex.table(name)`, `knex.from(name)`, `knex.raw(sql, params)`
-- **Selection, Joins & Grouping:** `distinct()`, `select(cols)`, `join(t, c1, op, c2)`, `inner_join(...)`, `left_join(...)`, `right_join(...)`, `group_by(col_or_cols)`, `having(col, op, val)`, `or_having(col, op, val)`
-- **Filtering & Ordering:** `where(col, op, val)`, `or_where(col, op, val)`, `where_in(col, values)`, `where_null(col)`, `where_not_null(col)`, `order_by(col, direction = "ASC")`, `limit(count)`, `offset(count)`
+- **Root Module (`iyi_knex.iyi`):** `import knex` (`pub import` for `iyi_knex/dialect`, `iyi_knex/compiled`, `iyi_knex/schema`, `iyi_knex/core`), `VERSION`, `create(dialect)`
+- **Entry:** `Knex.new(dialect)`, `knex.table(name)`, `knex.from(name)`, `knex.from_subquery(sub, alias)`, `knex.raw(sql, params)`, `knex.schema`, `knex.transaction(conn) { |tx| ... }`
+- **CTEs, Joins & Grouping:** `with(name, sub)`, `with_recursive(name, sub)`, `distinct()`, `select(cols)`, `join`, `inner_join`, `left_join`, `right_join`, `group_by(col_or_cols)`, `having`, `or_having`
+- **Filtering & Subqueries:** `where`, `or_where`, `where_group { |g| ... }`, `or_where_group { |g| ... }`, `where_in`, `where_in_subquery`, `where_exists`, `where_not_exists`, `where_null`, `where_not_null`, `order_by`, `limit`, `offset`
 - **Write Operations:** `insert(data)`, `insert_many(rows)`, `update(data)`, `delete()`, `returning(cols)` (PostgreSQL & SQLite)
-- **Raw SQL:** `raw(sql, params)`
-- **Compilation & Execution:** `to_sql()`, `to_count_sql(col = "*")`, `to_exists_sql()`, `exec(conn) -> ExecResult | DBError`, `query(conn, &block) -> Nil | DBError`, `first(conn, &block) -> U | Nil | DBError`, `count(conn, col = "*") -> Int64 | DBError`, `exists(conn) -> Bool | DBError`
+- **Schema Builder (`iyi_knex/schema.iyi`):** `create_table`, `alter_table` (`add` / `rename_column` / `drop_column`), `rename_table`, `drop_table`, `drop_table_if_exists`, `to_sql()`, `exec(target)`
+- **Compilation & Execution (`Executor = Database | Connection | Transaction`):** `to_sql()`, `to_count_sql(col = "*")`, `to_exists_sql()`, `exec(target)`, `query(target, &block)`, `first(target, &block)`, `count(target, col = "*")`, `exists(target)`
 
 ### Running Tests
 

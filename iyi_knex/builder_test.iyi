@@ -415,3 +415,177 @@ describe "v0.2.0 features — SQLite" do
     assert_params(q_ex.params, [42] of DBValue)
   end
 end
+
+describe "v0.3.0 features — Nested WHERE groups" do
+  it "compiles nested where_group and or_where_group on PostgreSQL" do
+    knex = Knex.new(Dialect::PostgreSQL)
+    q = knex
+      .table("users")
+      .where("active", "=", true)
+      .where_group do |g|
+        g.where("role", "=", "admin").or_where("score", ">=", 100)
+      end
+      .or_where_group do |g|
+        g.where("vip", "=", true).where_null("banned_at")
+      end
+      .to_sql
+
+    assert_eq(
+      q.sql,
+      %(SELECT * FROM "users" WHERE "active" = $1 AND ("role" = $2 OR "score" >= $3) OR ("vip" = $4 AND "banned_at" IS NULL))
+    )
+    assert_params(q.params, [true, "admin", 100, true] of DBValue)
+  end
+
+  it "compiles nested where_group on MySQL and SQLite" do
+    mysql = Knex.new(Dialect::MySQL)
+    q_my = mysql
+      .table("users")
+      .where("tenant_id", "=", 1)
+      .where_group do |g|
+        g.where("a", "=", 2).or_where("b", "=", 3)
+      end
+      .to_sql
+    assert_eq(q_my.sql, "SELECT * FROM `users` WHERE `tenant_id` = ? AND (`a` = ? OR `b` = ?)")
+    assert_params(q_my.params, [1, 2, 3] of DBValue)
+
+    sqlite = Knex.new(Dialect::SQLite)
+    q_sq = sqlite
+      .table("users")
+      .where_group do |g|
+        g.where("x", "=", "foo").or_where("y", "=", "bar")
+      end
+      .to_sql
+    assert_eq(q_sq.sql, %(SELECT * FROM "users" WHERE ("x" = ? OR "y" = ?)))
+    assert_params(q_sq.params, ["foo", "bar"] of DBValue)
+  end
+end
+
+describe "v0.3.0 features — CTEs and Subqueries" do
+  it "compiles WITH and WITH RECURSIVE with sequential PostgreSQL placeholders" do
+    knex = Knex.new(Dialect::PostgreSQL)
+    active_users = knex.table("users").select(["id", "name"]).where("active", "=", true)
+
+    q = knex
+      .table("active_users")
+      .with("active_users", active_users)
+      .where("id", ">", 10)
+      .to_sql
+
+    assert_eq(
+      q.sql,
+      %(WITH "active_users" AS (SELECT "id", "name" FROM "users" WHERE "active" = $1) SELECT * FROM "active_users" WHERE "id" > $2)
+    )
+    assert_params(q.params, [true, 10] of DBValue)
+
+    base = knex.raw("SELECT id, parent_id FROM categories WHERE parent_id IS NULL")
+    q_rec = knex.table("tree").with_recursive("tree", base).to_sql
+    assert_eq(
+      q_rec.sql,
+      %(WITH RECURSIVE "tree" AS (SELECT id, parent_id FROM categories WHERE parent_id IS NULL) SELECT * FROM "tree")
+    )
+    assert_params(q_rec.params, [] of DBValue)
+  end
+
+  it "compiles where_in_subquery, where_exists, where_not_exists, and from_subquery" do
+    knex = Knex.new(Dialect::PostgreSQL)
+
+    paid_orders = knex.table("orders").select(["user_id"]).where("status", "=", "paid")
+    q_in = knex
+      .table("users")
+      .where("country", "=", "TR")
+      .where_in_subquery("id", paid_orders)
+      .where("age", ">=", 18)
+      .to_sql
+    assert_eq(
+      q_in.sql,
+      %(SELECT * FROM "users" WHERE "country" = $1 AND "id" IN (SELECT "user_id" FROM "orders" WHERE "status" = $2) AND "age" >= $3)
+    )
+    assert_params(q_in.params, ["TR", "paid", 18] of DBValue)
+
+    sub_ex = knex.table("sessions").select(["id"]).where("revoked", "=", false)
+    q_ex = knex.table("users").where_exists(sub_ex).to_sql
+    assert_eq(
+      q_ex.sql,
+      %(SELECT * FROM "users" WHERE EXISTS (SELECT "id" FROM "sessions" WHERE "revoked" = $1))
+    )
+    assert_params(q_ex.params, [false] of DBValue)
+
+    sub_nex = knex.table("bans").select(["id"]).where("active", "=", true)
+    q_nex = knex.table("users").where_not_exists(sub_nex).to_sql
+    assert_eq(
+      q_nex.sql,
+      %(SELECT * FROM "users" WHERE NOT EXISTS (SELECT "id" FROM "bans" WHERE "active" = $1))
+    )
+    assert_params(q_nex.params, [true] of DBValue)
+
+    inner = knex.table("orders").select(["user_id", "total"]).where("total", ">", 50)
+    q_from = knex.from_subquery(inner, "big_orders").where("big_orders.total", "<", 500).to_sql
+    assert_eq(
+      q_from.sql,
+      %(SELECT * FROM (SELECT "user_id", "total" FROM "orders" WHERE "total" > $1) AS "big_orders" WHERE "big_orders"."total" < $2)
+    )
+    assert_params(q_from.params, [50, 500] of DBValue)
+  end
+end
+
+describe "v0.3.0 features — Schema Builder" do
+  it "compiles CREATE TABLE, ALTER TABLE, RENAME TABLE, DROP TABLE across dialects" do
+    pg = Knex.new(Dialect::PostgreSQL)
+    pg_stmts = pg.schema
+      .create_table("users", true) do |t|
+        t.increments("id")
+        t.string("email", 120).not_nullable.unique
+        t.boolean("active").not_nullable.default_to("true")
+        t.float("score")
+        t.timestamps
+      end
+      .alter_table("users") do |t|
+        t.integer("org_id").references("id", on: "orgs")
+        t.rename_column("score", "rating")
+        t.drop_column("active")
+      end
+      .rename_table("users", "accounts")
+      .drop_table_if_exists("legacy_users")
+      .to_sql
+
+    assert pg_stmts.size == 6
+    assert_eq(
+      pg_stmts[0].sql,
+      %(CREATE TABLE IF NOT EXISTS "users" ("id" SERIAL PRIMARY KEY, "email" VARCHAR(120) NOT NULL UNIQUE, "active" BOOLEAN NOT NULL DEFAULT true, "score" DOUBLE PRECISION, "created_at" TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, "updated_at" TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP))
+    )
+    assert_eq(pg_stmts[1].sql, %(ALTER TABLE "users" ADD COLUMN "org_id" INTEGER REFERENCES "orgs" ("id")))
+    assert_eq(pg_stmts[2].sql, %(ALTER TABLE "users" RENAME COLUMN "score" TO "rating"))
+    assert_eq(pg_stmts[3].sql, %(ALTER TABLE "users" DROP COLUMN "active"))
+    assert_eq(pg_stmts[4].sql, %(ALTER TABLE "users" RENAME TO "accounts"))
+    assert_eq(pg_stmts[5].sql, %(DROP TABLE IF EXISTS "legacy_users"))
+
+    my = Knex.new(Dialect::MySQL)
+    my_stmts = my.schema
+      .create_table("items") do |t|
+        t.increments("id")
+        t.string("name").not_nullable
+        t.float("price")
+      end
+      .drop_table("items")
+      .to_sql
+    assert_eq(
+      my_stmts[0].sql,
+      "CREATE TABLE `items` (`id` INT AUTO_INCREMENT PRIMARY KEY, `name` VARCHAR(255) NOT NULL, `price` DOUBLE)"
+    )
+    assert_eq(my_stmts[1].sql, "DROP TABLE `items`")
+
+    sq = Knex.new(Dialect::SQLite)
+    sq_stmts = sq.schema
+      .create_table("notes") do |t|
+        t.increments("id")
+        t.text("body").not_nullable
+        t.float("weight")
+      end
+      .to_sql
+    assert_eq(
+      sq_stmts[0].sql,
+      %(CREATE TABLE "notes" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "body" TEXT NOT NULL, "weight" REAL))
+    )
+  end
+end
